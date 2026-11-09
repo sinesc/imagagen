@@ -4,7 +4,12 @@ import json
 from PIL import Image, PngImagePlugin
 
 from imagagen import metadata
-from imagagen.pngmeta import convert_to_imagagen, read_image_metadata
+from imagagen.pngmeta import (
+    Install,
+    convert_to_imagagen,
+    main,
+    read_image_metadata,
+)
 from imagagen.styles import Style, StyleStore
 
 
@@ -12,7 +17,7 @@ def _forge_text() -> str:
     return (
         "masterpiece, (x:1.2) <lora:mylora:0.8>, stylepos\n"
         "Negative prompt: ugly, styleneg\n"
-        "Steps: 25, Sampler: Euler a, Scheduler: karras, CFG scale: 7, "
+        "Steps: 25, Sampler: Euler a, Schedule type: Karras, CFG scale: 7, "
         "Seed: 42, Denoising strength: 0.7, Model: sd_xl.safetensors, "
         "Model hash: 36ed1679, Version: v1.9.1, VAE: fp16"
     )
@@ -24,26 +29,130 @@ def _save_png(path, params_text: str, size=(1024, 1024)):
     Image.new("RGB", size, "blue").save(path, pnginfo=info)
 
 
-def test_forge_text_converted_to_imagagen_format(tmp_path):
+def test_forge_normalized_to_imagagen_shape(tmp_path, capsys):
     p = tmp_path / "forge.png"
     _save_png(p, _forge_text())
     meta, w, h = read_image_metadata(p)
     doc = convert_to_imagagen(meta, w, h)
     assert doc["format"] == "imagagen"
+    # the document is written by imagagen, so version = imagagen version
+    assert doc["version"] == metadata._VERSION
     # LoRA tokens come out of the prompt and into loras entries
     assert doc["loras"] == ["mylora@0.8"]
     assert "<lora:" not in doc["prompt"]
+    # Forge "Schedule type" becomes our "scheduler" key
+    assert doc["scheduler"] == "Karras"
+    assert "Schedule type" not in doc
     assert doc["steps"] == 25 and doc["cfg"] == 7.0 and doc["seed"] == 42
     assert doc["denoise"] == 0.7
     assert (doc["width"], doc["height"]) == (1024, 1024)
-    # Forge extras travel along verbatim (lenient format)
+    # Forge extras survive convert() (the CLI filters them without --extras)
     assert doc["VAE"] == "fp16"
-    assert doc["version"] == "v1.9.1"
     # canonical keys precede the extras
     keys = list(doc)
     assert keys.index("format") < keys.index("prompt") < keys.index("VAE")
-    # output is valid JSON
-    json.dumps(doc, ensure_ascii=False)
+
+
+def test_cli_output_drops_forge_extras(tmp_path, capsys):
+    p = tmp_path / "forge.png"
+    _save_png(p, _forge_text())
+    rc = main([str(p), "--no-install", "--no-styles"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    doc = json.loads(out)
+    # exactly the keys imagagen would write
+    assert "VAE" not in doc and "Schedule type" not in doc
+    from imagagen.pngmeta import _CANONICAL_KEYS
+
+    assert set(doc) <= _CANONICAL_KEYS
+    assert doc["scheduler"] == "Karras"
+    assert doc["version"] == metadata._VERSION
+
+
+def test_cli_extras_keeps_forge_keys(tmp_path, capsys):
+    p = tmp_path / "forge.png"
+    _save_png(p, _forge_text())
+    rc = main([str(p), "--no-install", "--no-styles", "--extras"])
+    doc = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert doc["VAE"] == "fp16"
+
+
+def test_cli_raw_output(tmp_path, capsys):
+    p = tmp_path / "forge.png"
+    _save_png(p, _forge_text())
+    rc = main([str(p), "--raw"])
+    doc = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    # verbatim legacy parse: Forge key spellings, no format key
+    assert "format" not in doc
+    assert doc["Schedule type"] == "Karras"
+    assert doc["VAE"] == "fp16"
+
+
+def test_a1111_fused_sampler_split(tmp_path):
+    text = (
+        "a fox\nNegative prompt: n\n"
+        "Steps: 20, Sampler: DPM++ 2M Karras, CFG scale: 7, Seed: 1, "
+        "Size: 1024x1024, Model: m.safetensors, Model hash: abc"
+    )
+    p = tmp_path / "a1111.png"
+    _save_png(p, text)
+    meta, w, h = read_image_metadata(p)
+    doc = convert_to_imagagen(meta, w, h)
+    assert doc["sampler"] == "DPM++ 2M"
+    assert doc["scheduler"] == "Karras"
+
+
+def test_scheduler_value_canonicalized(tmp_path):
+    text = (
+        "a fox\nNegative prompt: n\n"
+        "Steps: 20, Sampler: Euler a, Scheduler: karras, CFG scale: 7, "
+        "Seed: 1, Size: 1024x1024, Model: m.safetensors, Model hash: abc"
+    )
+    p = tmp_path / "a1111.png"
+    _save_png(p, text)
+    meta, w, h = read_image_metadata(p)
+    doc = convert_to_imagagen(meta, w, h)
+    assert doc["scheduler"] == "Karras"
+
+
+def test_install_resolution(tmp_path, capsys):
+    # a minimal fake install: one SDXL checkpoint + the Forge image naming it
+    (tmp_path / "models" / "sdxl").mkdir(parents=True)
+    ckpt = tmp_path / "models" / "sdxl" / "boho.safetensors"
+    ckpt.write_bytes(b"x" * 1000)
+    from imagagen.config import load_config
+
+    install = Install(load_config(tmp_path))
+    text = _forge_text().replace("sd_xl.safetensors", "boho.safetensors")
+    p = tmp_path / "forge.png"
+    _save_png(p, text)
+    meta, w, h = read_image_metadata(p)
+    doc = convert_to_imagagen(meta, w, h, None, install)
+    assert doc["model"] == "boho"  # imagagen model id (family-relative, no ext)
+    assert doc["model_family"] == "sdxl"
+    assert doc["model_config"] == "boho"  # default configuration name
+    # imagagen's md5[:16] hash replaces Forge's 10-char hash
+    import hashlib
+
+    assert doc["model_hash"] == hashlib.md5(b"x" * 1000).hexdigest()[:16]
+    # Forge's lora_hashes key is dropped after LoRA resolution
+    assert "lora_hashes" not in doc
+
+
+def test_install_missing_checkpoint_keeps_recorded(tmp_path):
+    (tmp_path / "models").mkdir()
+    from imagagen.config import load_config
+
+    install = Install(load_config(tmp_path))
+    p = tmp_path / "forge.png"
+    _save_png(p, _forge_text())
+    meta, w, h = read_image_metadata(p)
+    doc = convert_to_imagagen(meta, w, h, None, install)
+    assert doc["model"] == "sd_xl.safetensors"
+    assert doc["model_hash"] == "36ed1679"
+    assert "model_config" not in doc and "model_family" not in doc
 
 
 def test_forge_size_falls_back_to_image_size(tmp_path):
