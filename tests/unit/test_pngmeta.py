@@ -1,9 +1,10 @@
 import io
 import json
+import sys
 
 from PIL import Image, PngImagePlugin
 
-from imagagen import metadata
+from imagagen import metadata, pngmeta
 from imagagen.pngmeta import (
     Install,
     convert_to_imagagen,
@@ -202,3 +203,80 @@ def test_jpeg_comment_fallback(tmp_path):
     assert doc["format"] == "imagagen"
     assert doc["seed"] == 42
     assert (doc["width"], doc["height"]) == (64, 32)
+
+
+class _FlushCounter:
+    """stdout wrapper counting flush() calls (streaming assertion helper)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.flushes = 0
+
+    def write(self, s):
+        return self.inner.write(s)
+
+    def flush(self):
+        self.flushes += 1
+        self.inner.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def _make_tree(tmp_path):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    _save_png(tmp_path / "a.png", _forge_text())
+    own = metadata.build_parameters(
+        prompt="own", negative_prompt="", steps=5, sampler="Euler",
+        scheduler="Karras", cfg=1.0, seed=3, width=8, height=8,
+        model_name="m", model_hash="h",
+    )
+    _save_png(sub / "b.png", own, size=(8, 8))
+    Image.new("RGB", (4, 4)).save(sub / "plain.png")  # no metadata
+    (tmp_path / "notes.txt").write_text("x")  # skipped suffix
+    return tmp_path
+
+
+def test_directory_streaming_output(tmp_path, capsys, monkeypatch):
+    tree = _make_tree(tmp_path)
+    counter = _FlushCounter(sys.stdout)
+    monkeypatch.setattr(sys, "stdout", counter)
+    rc = main([str(tree), "--no-install", "--no-styles"])
+    monkeypatch.undo()
+    res = capsys.readouterr()
+    out, err = res.out, res.err
+    assert rc == 1  # metadata-less file reported
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 2  # the two metadata-carrying images only
+    entries = [json.loads("{" + ln.rstrip().rstrip(",") + "}") for ln in lines]
+    # one {filename: meta} entry per file, deterministic sorted order
+    assert entries[0][str(tree / "a.png")]["scheduler"] == "Karras"
+    assert entries[1][str(tree / "sub" / "b.png")]["prompt"] == "own"
+    # notes.txt is skipped, metadata-less plain.png reported on stderr
+    assert "notes.txt" not in err
+    assert "plain.png" in err
+    assert counter.flushes >= 2
+
+
+def test_directory_streams_per_file(tmp_path, monkeypatch, capsys):
+    """Each file's meta is flushed BEFORE the next file is read."""
+    tree = _make_tree(tmp_path)
+    counter = _FlushCounter(sys.stdout)
+    monkeypatch.setattr(sys, "stdout", counter)
+    reads = []
+    orig = pngmeta.read_image_metadata
+
+    def spy(p):
+        reads.append((str(p), counter.flushes))
+        return orig(p)
+
+    monkeypatch.setattr(pngmeta, "read_image_metadata", spy)
+    rc = main([str(tree), "--no-install", "--no-styles"])
+    monkeypatch.undo()
+    assert rc == 1
+    assert len(reads) == 3
+    # reading b.png: a.png's line was already flushed; reading plain.png:
+    # b.png flushed too (flushes >= number of already-emitted files)
+    assert reads[1][1] >= 1
+    assert reads[2][1] >= 2

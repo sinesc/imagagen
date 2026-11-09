@@ -27,7 +27,12 @@ would carry:
   dropped (`--extras` keeps them),
 * our own images are already normalized and pass through verbatim.
 
-Usage: python -m imagagen.pngmeta IMAGE [--styles PATH] [--no-styles]
+Accepts an image file OR a directory: with a directory, every contained
+image (recursive) is processed and printed as one streaming line per file
+(``"<filename>": <meta>,``), flushed immediately so interrupting the run
+still yields everything read so far.
+
+Usage: python -m imagagen.pngmeta IMAGE|DIR [--styles PATH] [--no-styles]
        [--no-install] [--extras] [--raw]
 """
 
@@ -36,6 +41,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -313,12 +319,34 @@ def read_image_metadata(path: Path) -> tuple[dict[str, Any] | None, int, int]:
     return None, width, height
 
 
+# extensions we attempt in directory mode (text metadata carriers)
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def iter_images(path: Path) -> list[Path]:
+    """The image files to process: ``path`` itself, or all images under it
+    (recursive, deterministic sorted order). Non-image suffixes are skipped
+    in directory mode."""
+    if not path.is_dir():
+        return [path]
+    out: list[Path] = []
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        for f in sorted(files):
+            p = Path(root) / f
+            if p.suffix.lower() in _IMAGE_SUFFIXES:
+                out.append(p)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="pngmeta",
         description="Print an image's generation metadata as imagagen-format JSON.",
     )
-    parser.add_argument("image", help="image file (PNG/JPEG/WebP/...)")
+    parser.add_argument("image", help="image file (PNG/JPEG/WebP/...) or a "
+                        "directory (processed recursively, one streaming "
+                        "line per file)")
     parser.add_argument(
         "--styles",
         type=Path,
@@ -351,49 +379,65 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     path = Path(args.image)
-    if not path.is_file():
-        print(f"pngmeta: no such file: {path}", file=sys.stderr)
+    if not path.is_file() and not path.is_dir():
+        print(f"pngmeta: no such file or directory: {path}", file=sys.stderr)
         return 2
-    try:
-        meta, width, height = read_image_metadata(path)
-    except Exception as exc:
-        print(f"pngmeta: could not read image: {exc}", file=sys.stderr)
-        return 2
-    if meta is None:
-        print(f"pngmeta: no generation metadata found in {path}", file=sys.stderr)
-        return 1
-
-    if args.raw:
-        print(json.dumps(meta, ensure_ascii=False, indent=2))
-        return 0
+    dir_mode = path.is_dir()
 
     style_store: StyleStore | None = None
     if not args.no_styles and args.styles.is_file():
         style_store = StyleStore(args.styles)
     install: Install | None = None
-    if not args.no_install and meta.get("format") != metadata._FORMAT:
+    if not args.no_install:
         try:
             install = Install(load_config(_PROJECT_ROOT))
         except Exception as exc:
             print(f"pngmeta: install resolution unavailable ({exc}); "
                   "keeping recorded model + LoRA names", file=sys.stderr)
 
-    doc = convert_to_imagagen(meta, width, height, style_store, install)
-    if meta.get("format") != metadata._FORMAT:
-        forge_version = meta.get("version")
-        if forge_version:
-            print(f"pngmeta: A1111/Forge version {forge_version} "
-                  f"(output version = imagagen {metadata._VERSION})",
-                  file=sys.stderr)
-        if install is None and meta.get("model"):
-            doc.pop("model_config", None)
-        if install is not None and doc.get("model") == meta.get("model"):
-            print(f"pngmeta: checkpoint {meta['model']!r} not found in this "
-                  "install; keeping recorded model + hash", file=sys.stderr)
-        if not args.extras:
-            doc = {k: v for k, v in doc.items() if k in _CANONICAL_KEYS}
-    print(json.dumps(doc, ensure_ascii=False, indent=2))
-    return 0
+    rc = 0
+    for p in iter_images(path):
+        # one self-contained unit per file: everything is emitted (and
+        # flushed) as we go, so an aborted run keeps the processed files
+        try:
+            meta, width, height = read_image_metadata(p)
+        except Exception as exc:
+            print(f"pngmeta: {p}: could not read image: {exc}", file=sys.stderr)
+            rc = 1
+            continue
+        if meta is None:
+            print(f"pngmeta: {p}: no generation metadata found", file=sys.stderr)
+            rc = 1
+            continue
+        if args.raw:
+            doc = meta
+        else:
+            doc = convert_to_imagagen(meta, width, height, style_store,
+                                      install if meta.get("format") != metadata._FORMAT else None)
+            if meta.get("format") != metadata._FORMAT:
+                forge_version = meta.get("version")
+                if forge_version:
+                    print(f"pngmeta: {p}: A1111/Forge version {forge_version} "
+                          f"(output version = imagagen {metadata._VERSION})",
+                          file=sys.stderr)
+                if install is None and meta.get("model"):
+                    doc.pop("model_config", None)
+                if (install is not None
+                        and doc.get("model") == meta.get("model")):
+                    print(f"pngmeta: {p}: checkpoint {meta['model']!r} not "
+                          "found in this install; keeping recorded model + "
+                          "hash", file=sys.stderr)
+                if not args.extras:
+                    doc = {k: v for k, v in doc.items()
+                           if k in _CANONICAL_KEYS}
+        if dir_mode:
+            # streaming: one "<quoted filename>": <meta>, line per file,
+            # flushed so partial output survives an abort
+            print(f"{json.dumps(str(p))}: "
+                  f"{json.dumps(doc, ensure_ascii=False)},", flush=True)
+        else:
+            print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return rc
 
 
 if __name__ == "__main__":
