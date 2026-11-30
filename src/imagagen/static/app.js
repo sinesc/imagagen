@@ -1777,11 +1777,20 @@ async function deleteConfig() {
 }
 
 // ---------------- presets (Phase 4) ----------------
-const PRESET_KEYS = ["width", "height", "rotation", "steps", "cfg", "seed", "batch",
-  "sampler", "scheduler", "mode", "denoise", "mask_padding", "oversample",
-  "placement_x", "placement_y", "loras"];
+const PRESET_KEYS = ["model_config_name", "width", "height", "rotation", "steps", "cfg",
+  "seed", "batch", "sampler", "scheduler", "mode", "denoise", "mask_padding",
+  "oversample", "placement_x", "placement_y", "loras"];
 // enable/disable of the sidebar checkboxes (soft inpainting and SAG are not
 // preset fields: their flags live in the model configuration)
+
+// A preset's model_config_name stores the configuration NAME (like the PNG
+// metadata's "model_config" key); resolve it to a selector entry by name
+// (case-insensitive), falling back to the entry id.
+function findEntryByConfigName(name) {
+  const want = String(name).trim().toLowerCase();
+  return state.entries.find((e) => e.name.toLowerCase() === want)
+    || state.entries.find((e) => e.id === want) || null;
+}
 
 // The preset box keeps its selection while the form still matches the applied
 // preset. Programmatic changes (applyPreset itself, PNG import) don't fire
@@ -1811,8 +1820,24 @@ async function applyPreset(name) {
   }
   const controls = p.controls || {};
   try {
+    // The model configuration first, and awaited: switching the entry
+    // changes the sampler/scheduler lists, the LoRA family and the
+    // family-specific controls, so the fields below land in the NEW
+    // family's form. A programmatic .value write fires no change event, so
+    // this repeats the model dropdown's onchange work.
+    if (controls.model_config_name && p.model_config_name) {
+      const entry = findEntryByConfigName(p.model_config_name);
+      if (!entry)
+        throw new Error(`model configuration "${p.model_config_name}" not found`);
+      $("model").value = entry.id;
+      await selectModel(entry.id);
+      await refreshSamplers();
+      applyFamilyControls();
+      await refreshLoras();
+    }
     for (const key of PRESET_KEYS) {
       if (!controls[key] || p[key] === null || p[key] === undefined) continue;
+      if (key === "model_config_name") continue; // handled above (async)
       // "" resets sampler/scheduler to "Model default" (the main UI's
       // empty option); mode has no empty state
       if (p[key] === "" && key !== "sampler" && key !== "scheduler") continue;
@@ -1914,6 +1939,7 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
     placeholder: "optional — presets in the same group are listed together" });
   groupIn.value = p.group || "";
   const defs = [
+    ["model_config_name", "Model configuration", "select", p.model_config_name],
     ["width", "Width", "number", p.width],
     ["height", "Height", "number", p.height],
     ["rotation", "Rotation", "select", p.rotation],
@@ -1940,10 +1966,22 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
       input = presetValueInput(kind, value);
     } else {
       // sampler/scheduler: "" means "Model default" (applied on select);
-      // mode has no such state
-      input = presetValueInput(kind, value, key === "mode" ? "—" : "Model default");
+      // mode and model_config_name have no such state
+      input = presetValueInput(kind, value,
+        key === "mode" || key === "model_config_name" ? "—" : "Model default");
       if (key === "sampler") state.samplers.forEach((n) => input.append(opt(n, n)));
       if (key === "scheduler") state.schedulers.forEach((n) => input.append(opt(n, n)));
+      if (key === "model_config_name") {
+        // one option per configuration, like the main model dropdown
+        // (default entries marked the same way). A configuration that was
+        // deleted stays visible as "(missing)" instead of silently
+        // vanishing from the field
+        state.entries.forEach((e) => input.append(opt(
+          e.name, e.is_default ? `${e.name} (default)` : e.name)));
+        const known = state.entries.some((e) =>
+          e.name.toLowerCase() === String(value || "").toLowerCase());
+        if (value && !known) input.append(opt(value, `${value} (missing)`));
+      }
       if (key === "mode") [
         ["generate", "Generate"],
         ["inpaint_masked", "Inpaint"],
@@ -3143,6 +3181,7 @@ $("btn-redo").onclick = async () => {
   }
 };
 $("model").onchange = (e) => {
+  onUserFieldChange("model_config_name"); // a preset that pins the config is no longer active
   selectModel(e.target.value);
   refreshSamplers(); // sampler lists follow the model's family
   applyFamilyControls(); // family-specific main-form controls

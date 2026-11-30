@@ -322,6 +322,91 @@ def test_preset_dialog_sampler_use_model_default(page, server):
     assert page.input_value("#sampler") == "Euler a"
 
 
+def test_preset_model_config_row_and_apply(page, server):
+    base, _ = server
+    MOCK_ID = "mock/mock.safetensors"
+    with httpx.Client(base_url=base, timeout=10) as c:
+        r = c.post("/api/model-configs/create",
+                   json={"name": "Mock tuned", "based_on": MOCK_ID})
+        assert r.status_code == 200, r.text
+        # the second configuration copies the first (the model's default
+        # entry is gone once a file config covers the model)
+        r = c.post("/api/model-configs/create",
+                   json={"name": "Mock plain", "based_on": "mock-tuned"})
+        assert r.status_code == 200, r.text
+    _open(page, base, "state.entries.length >= 2")
+
+    # the dialog row: a checkbox (off by default) + a dropdown listing every
+    # model configuration, "—" for "don't touch the model selector"
+    page.click("#preset-manage")
+    page.click("text=+ New preset")
+    box = page.locator(".preset-dialog")
+    box.locator("label input").first.fill("Use tuned")
+    crow = box.locator(".preset-row", has_text="Model configuration").first
+    assert not crow.locator(".preset-cb").is_checked()
+    assert crow.locator(".preset-val option").evaluate_all(
+        "els => els.map(e => e.textContent)") == ["—", "Mock plain", "Mock tuned"]
+    crow.locator(".preset-cb").check()
+    crow.locator(".preset-val").select_option("Mock tuned")
+    page.click("#dialog-ok")
+    wait_until(lambda: page.evaluate(
+        "document.getElementById('dialog-title').textContent") == "Setting presets")
+    with httpx.Client(base_url=base, timeout=10) as c:
+        p = c.get("/api/presets/use-tuned").json()["preset"]
+    assert p["model_config_name"] == "Mock tuned"
+    assert p["controls"]["model_config_name"] is True
+    page.click("#dialog-ok")
+    wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
+
+    # start from the other configuration so applying visibly switches
+    combo_pick(page, page.locator("#model"), "mock-plain")
+    wait_until(lambda: page.evaluate(
+        "document.getElementById('model').value") == "mock-plain")
+
+    # applying selects the configuration in the model dropdown AND on the
+    # server (the sampler lists and LoRA family follow the new entry)
+    combo_pick(page, page.locator("#preset"), "Use tuned")
+    wait_until(lambda: page.evaluate(
+        "document.getElementById('model').value") == "mock-tuned")
+    with httpx.Client(base_url=base, timeout=10) as c:
+        wait_until(lambda: c.get("/api/models").json()["current"] == "mock-tuned")
+    assert page.evaluate("document.getElementById('preset').value") == "Use tuned"
+
+    # switching the model by hand clears the preset selection
+    combo_pick(page, page.locator("#model"), "mock-plain")
+    wait_until(lambda: page.evaluate("document.getElementById('preset').value") == "")
+
+    # a deleted configuration stays visible in the edit dialog ("missing"),
+    # with its stored value intact. The delete goes through the UI so the
+    # client's configuration list refreshes
+    combo_pick(page, page.locator("#model"), "mock-tuned")
+    wait_until(lambda: page.evaluate(
+        "document.getElementById('model').value") == "mock-tuned")
+    _dialogs(page, "")  # confirm(delete)
+    page.click("#cfg-delete")
+    wait_until(lambda: page.evaluate(
+        "state.entries.map((e) => e.id).join(',')") == "mock-plain")
+    page.click("#preset-manage")
+    page.locator(".preset-manage-row .mini").first.click()
+    wait_until(lambda: page.locator("#dialog-title").inner_text() == "Edit preset")
+    crow = page.locator(".preset-dialog .preset-row",
+                        has_text="Model configuration").first
+    assert crow.locator(".preset-val option").evaluate_all(
+        "els => els.map(e => e.textContent)") == ["—", "Mock plain", "Mock tuned (missing)"]
+    assert crow.locator(".preset-val").input_value() == "Mock tuned"
+    page.click("#dialog-cancel")
+    wait_until(lambda: page.text_content("#dialog-title") == "Setting presets")
+    page.click("#dialog-ok")  # close the management list
+    wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
+
+    # applying a preset whose configuration was deleted fails loudly and
+    # applies nothing (a partial apply would silently use the wrong model)
+    combo_pick(page, page.locator("#preset"), "Use tuned")
+    wait_until(lambda: "not found" in page.text_content("#status-line"))
+    assert page.evaluate("document.getElementById('preset').value") == ""
+    assert page.evaluate("document.getElementById('model').value") == "mock-plain"
+
+
 def test_preset_manage_filter_survives_edit(page, server):
     base, _ = server
     with httpx.Client(base_url=base, timeout=10) as c:

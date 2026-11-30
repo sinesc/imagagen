@@ -88,6 +88,31 @@ def test_group_field(tmp_path):
         Preset(name="x", group="y" * 121)
 
 
+def test_model_config_name_field(tmp_path):
+    """A preset may control the model configuration (stored by NAME, like the
+    PNG metadata's "model_config"); presets saved before the field existed
+    default to unset + unchecked."""
+    s = PresetStore(tmp_path / "presets")
+    p = Preset(name="With config", model_config_name="Mock tuned",
+               controls={"model_config_name": True})
+    s.save(p)
+    on_disk = json.loads((tmp_path / "presets" / "with-config.json").read_text())
+    assert on_disk["model_config_name"] == "Mock tuned"
+    assert on_disk["controls"]["model_config_name"] is True
+    assert s.get("with-config").controlled() == {"model_config_name": "Mock tuned"}
+    assert "model_config_name" in PRESET_FIELDS
+
+    # an old preset file without the key: unset and NOT controlled
+    (tmp_path / "presets" / "old.json").write_text(
+        json.dumps({"name": "Old", "width": 64, "controls": {"width": True}}))
+    old = s.get("old")
+    assert old.model_config_name is None
+    # controls are normalized to the full field list only when written out
+    # (to_dict = what the API sends), so an old file reads as unchecked
+    assert old.to_dict()["controls"]["model_config_name"] is False
+    assert old.controlled() == {"width": 64}
+
+
 def test_validation(tmp_path):
     s = PresetStore(tmp_path / "presets")
     # pydantic ValidationError is a ValueError subclass

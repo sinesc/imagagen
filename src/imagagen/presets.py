@@ -9,11 +9,20 @@ File layout (one JSON per preset, filename = sanitized name):
 
     {"name": "Big square",
      "group": null,  # optional group label for the dropdown's optgroups
+     "model_config_name": null,  # model configuration NAME to select (see below)
      "width": 1024, "height": 1024,
      "steps": null, "cfg": null, "seed": null, "batch": null,
      "sampler": null, "scheduler": null, "mode": null, "denoise": null,
      "mask_padding": null, "loras": null,
      "controls": {"width": true, "height": true}}
+
+``model_config_name`` stores the model configuration's NAME (the same
+convention as the PNG metadata's ``model_config`` key, see metadata.py), not
+its selector id: renaming a configuration breaks the preset either way, and
+the name is what the user reads. Preset files written before the field
+existed simply lack the key -> None + controls["model_config_name"] = false.
+(The field is not called ``model_config``: pydantic reserves that name for a
+model's own configuration dict.)
 """
 
 from __future__ import annotations
@@ -28,6 +37,9 @@ from .paths import sanitize_prompt
 
 #: the settings a preset may control, in UI order
 PRESET_FIELDS = (
+    # first: applying it re-reads the sampler/scheduler lists and the LoRA
+    # family, so it has to happen before the other fields are written
+    "model_config_name",
     "width",
     "height",
     "rotation",
@@ -56,6 +68,12 @@ class Preset(BaseModel):
     # optional group label (the main UI's preset dropdown renders one
     # optgroup per group; empty-group presets are plain options)
     group: str | None = Field(default=None, max_length=120)
+    # the model configuration to select (its NAME, as the model selector
+    # lists it); None = leave the model dropdown untouched. Applying it also
+    # switches the family, so the sampler/scheduler lists and the LoRA list
+    # follow (see applyPreset in app.js). Not named ``model_config``: that is
+    # pydantic's reserved model-configuration attribute.
+    model_config_name: str | None = Field(default=None, max_length=120)
     # -1 = the auto-size sentinel (mask bounding box, inpaint modes only)
     width: int | None = Field(default=None, ge=-1, le=4096)
     height: int | None = Field(default=None, ge=-1, le=4096)

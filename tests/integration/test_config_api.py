@@ -391,6 +391,38 @@ def test_preset_sampler_use_model_default(client):
     assert r.status_code == 422
 
 
+def test_preset_model_config(client):
+    client, _ = client
+    # a preset can pin the model configuration (stored by NAME, the same
+    # convention as the PNG metadata's "model_config" key)
+    assert client.post("/api/model-configs/create",
+                       json={"name": "Mock tuned", "based_on": MOCK_ID}
+                       ).status_code == 200
+    r = client.post("/api/presets", json={
+        "name": "Use tuned", "model_config_name": "Mock tuned",
+        "controls": {"model_config_name": True}})
+    assert r.status_code == 200, r.text
+    p = client.get("/api/presets/use-tuned").json()["preset"]
+    assert p["model_config_name"] == "Mock tuned"
+    assert p["controls"]["model_config_name"] is True
+    # the stored name is exactly what the model selector lists, so the UI can
+    # resolve it back to an entry
+    names = [e["name"] for e in client.get("/api/models").json()["models"]]
+    assert p["model_config_name"] in names
+
+    # a preset saved without the field (or without the control) leaves the
+    # model dropdown untouched
+    assert client.post("/api/presets", json={"name": "Plain", "width": 64}).status_code == 200
+    p = client.get("/api/presets/plain").json()["preset"]
+    assert p["model_config_name"] is None
+    assert p["controls"]["model_config_name"] is False
+
+    # over-long configuration names are rejected like the other name fields
+    assert client.post("/api/presets",
+                       json={"name": "x", "model_config_name": "c" * 121,
+                             "controls": {"model_config_name": True}}).status_code == 422
+
+
 def test_preset_validation(client):
     client, _ = client
     r = client.post("/api/presets", json={"name": "x", "width": 9999})
