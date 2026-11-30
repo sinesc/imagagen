@@ -322,6 +322,67 @@ def test_preset_dialog_sampler_use_model_default(page, server):
     assert page.input_value("#sampler") == "Euler a"
 
 
+def test_preset_dialog_dropdowns_without_blank_option(page, server):
+    """Mode, rotation and the model configuration have no blank entry (the
+    enable checkbox is their "don't apply" switch): an unset value shows the
+    main UI's default and saving stores it concretely. Sampler/scheduler keep
+    their "" = "Model default" option (a real value the preset applies)."""
+    base, _ = server
+    with httpx.Client(base_url=base, timeout=10) as c:
+        # a preset that stored nulls (what the old blank entries produced)
+        assert c.post("/api/presets", json={
+            "name": "Legacy nulls", "mode": None, "rotation": None,
+            "model_config_name": None}).status_code == 200
+    _open(page, base, "state.presets.length >= 1")
+    page.click("#preset-manage")
+    page.click("text=+ New preset")
+    box = page.locator(".preset-dialog")
+    box.locator("label input").first.fill("No blanks")
+    # rows are addressed by their checkbox id ("mode" is a substring of
+    # "Model configuration", so has_text would match the wrong row)
+    mrow = box.locator(".preset-row:has(#preset-cb-mode)")
+    assert mrow.locator(".preset-val option").evaluate_all(
+        "els => els.map(e => e.textContent)") == ["Generate", "Inpaint", "Outpaint"]
+    assert mrow.locator(".preset-val").input_value() == "generate"
+    rrow = box.locator(".preset-row:has(#preset-cb-rotation)")
+    assert rrow.locator(".preset-val option").evaluate_all(
+        "els => els.map(e => e.textContent)") == [
+            "-180°", "-135°", "-90°", "-45°", "0°",
+            "+45°", "+90°", "+135°", "+180°"]  # same labels as the main Rotate dropdown
+    assert rrow.locator(".preset-val").input_value() == "0"
+    srow = box.locator(".preset-row:has(#preset-cb-sampler)")
+    assert srow.locator(".preset-val option").first.text_content() == "Model default"
+    assert srow.locator(".preset-val").input_value() == ""
+
+    # rotation 0 stores as 0 (not null): the old blank entry used to swallow it
+    rrow.locator(".preset-cb").check()
+    page.click("#dialog-ok")
+    wait_until(lambda: page.text_content("#dialog-title") == "Setting presets")
+    with httpx.Client(base_url=base, timeout=10) as c:
+        p = c.get("/api/presets/no-blanks").json()["preset"]
+    assert p["rotation"] == 0 and p["controls"]["rotation"] is True
+    assert p["mode"] == "generate" and p["controls"]["mode"] is False
+    page.click("#dialog-ok")  # close the management list
+    wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
+
+    # editing a preset that stored nulls shows the defaults, not an empty row
+    page.click("#preset-manage")
+    idx = page.evaluate(
+        "[...document.querySelectorAll('.preset-manage-name')]"
+        ".findIndex(e => e.textContent === 'Legacy nulls')")
+    page.locator(".preset-manage-row").nth(idx).locator(".mini").first.click()
+    wait_until(lambda: page.text_content("#dialog-title") == "Edit preset")
+
+    def val(key):
+        sel = f".preset-row:has(#preset-cb-{key}) .preset-val"
+        return page.evaluate(f"document.querySelector({sel!r}).value")
+
+    assert val("mode") == "generate"
+    assert val("rotation") == "0"
+    assert val("model_config_name") == "Mock Model"
+    page.click("#dialog-cancel")
+
+
 def test_preset_model_config_row_and_apply(page, server):
     base, _ = server
     MOCK_ID = "mock/mock.safetensors"
@@ -337,7 +398,8 @@ def test_preset_model_config_row_and_apply(page, server):
     _open(page, base, "state.entries.length >= 2")
 
     # the dialog row: a checkbox (off by default) + a dropdown listing every
-    # model configuration, "—" for "don't touch the model selector"
+    # model configuration. No blank option: the checkbox is the "don't apply"
+    # switch, so the field always holds a concrete configuration
     page.click("#preset-manage")
     page.click("text=+ New preset")
     box = page.locator(".preset-dialog")
@@ -345,7 +407,8 @@ def test_preset_model_config_row_and_apply(page, server):
     crow = box.locator(".preset-row", has_text="Model configuration").first
     assert not crow.locator(".preset-cb").is_checked()
     assert crow.locator(".preset-val option").evaluate_all(
-        "els => els.map(e => e.textContent)") == ["—", "Mock plain", "Mock tuned"]
+        "els => els.map(e => e.textContent)") == ["Mock plain", "Mock tuned"]
+    assert crow.locator(".preset-val").input_value() == "Mock plain"
     crow.locator(".preset-cb").check()
     crow.locator(".preset-val").select_option("Mock tuned")
     page.click("#dialog-ok")
@@ -392,7 +455,7 @@ def test_preset_model_config_row_and_apply(page, server):
     crow = page.locator(".preset-dialog .preset-row",
                         has_text="Model configuration").first
     assert crow.locator(".preset-val option").evaluate_all(
-        "els => els.map(e => e.textContent)") == ["—", "Mock plain", "Mock tuned (missing)"]
+        "els => els.map(e => e.textContent)") == ["Mock plain", "Mock tuned (missing)"]
     assert crow.locator(".preset-val").input_value() == "Mock tuned"
     page.click("#dialog-cancel")
     wait_until(lambda: page.text_content("#dialog-title") == "Setting presets")

@@ -1896,7 +1896,7 @@ async function loadPresets() {
   if (state.presets.some((p) => p.name === cur)) sel.value = cur;
 }
 
-function presetValueInput(kind, value, emptyLabel = "—") {
+function presetValueInput(kind, value, emptyLabel = null) {
   if (kind === "loras") {
     const list = el("div", { class: "lora-list preset-loras" });
     if (value) value.forEach((x) =>
@@ -1907,9 +1907,11 @@ function presetValueInput(kind, value, emptyLabel = "—") {
   }
   if (kind === "select") {
     const input = el("select", { class: "preset-val" });
-    // sampler/scheduler: "" = reset the form to "Model default" (same
-    // option as the main UI); mode has no such state, so plain "—"
-    input.append(opt("", emptyLabel));
+    // Only sampler/scheduler have a "no value" state: "" resets the form to
+    // "Model default" (the same option as the main UI). Mode, rotation and
+    // the model configuration always carry a concrete value - the enable
+    // checkbox is their "don't apply" switch, so no blank option.
+    if (emptyLabel) input.append(opt("", emptyLabel));
     return input;
   }
   const input = el("input", { class: "preset-val", type: "number" });
@@ -1965,10 +1967,12 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
     if (kind === "number" || kind === "loras") {
       input = presetValueInput(kind, value);
     } else {
-      // sampler/scheduler: "" means "Model default" (applied on select);
-      // mode and model_config_name have no such state
-      input = presetValueInput(kind, value,
-        key === "mode" || key === "model_config_name" ? "—" : "Model default");
+      // sampler/scheduler: "" means "Model default" (applied on select). The
+      // other dropdowns have no blank option: an unset value shows the main
+      // UI's default (0° / Generate / the first configuration) and the
+      // checkbox decides whether it is applied
+      const blank = key === "sampler" || key === "scheduler";
+      input = presetValueInput(kind, value, blank ? "Model default" : null);
       if (key === "sampler") state.samplers.forEach((n) => input.append(opt(n, n)));
       if (key === "scheduler") state.schedulers.forEach((n) => input.append(opt(n, n)));
       if (key === "model_config_name") {
@@ -1987,8 +1991,14 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
         ["inpaint_masked", "Inpaint"],
         ["inpaint_not_masked", "Outpaint"],
       ].forEach(([v, t]) => input.append(opt(v, t)));
-      if (key === "rotation") [-180, -135, -90, -45, 0, 45, 90, 135, 180].forEach((d) => input.append(opt(d, d + "°")));
-      input.value = value || "";
+      if (key === "rotation") [-180, -135, -90, -45, 0, 45, 90, 135, 180].forEach((d) =>
+        // same labels as the main Rotate dropdown ("+" on the positive ones)
+        input.append(opt(d, (d > 0 ? "+" : "") + d + "°")));
+      const unset = value === null || value === undefined || value === "";
+      const fallback = key === "rotation" ? "0"
+        : key === "mode" ? "generate"
+        : state.entries.length ? state.entries[0].name : "";
+      input.value = unset ? (blank ? "" : fallback) : String(value);
     }
     input.dataset.presetKey = key;
     input.dataset.presetKind = kind;
@@ -2020,8 +2030,9 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
       else if (key === "rotation")
         body[key] = input.value === "" ? null : parseInt(input.value, 10);
       else if (input.dataset.presetKind === "select") {
-        // sampler/scheduler: "" is a real value ("Model default", the
-        // main UI's empty option); mode has no empty state, so "" -> null
+        // only sampler/scheduler HAVE a "" option (the real value "Model
+        // default"); the other selects never hold "" unless their list is
+        // empty (no configurations at all), which stores null
         body[key] = input.value === ""
           ? (key === "sampler" || key === "scheduler" ? "" : null)
           : input.value;
