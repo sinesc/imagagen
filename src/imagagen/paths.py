@@ -30,10 +30,11 @@ def next_output_number(output_dir: Path) -> int:
     return highest + 1
 
 
-def next_output_path(output_dir: Path, prompt: str) -> Path:
+def next_output_path(output_dir: Path, prompt: str, ext: str = ".png") -> Path:
     """e.g. output/ contains '123-foo.png' -> output/124-<sanitized prompt>.png
 
     Digits from the prompt are dropped; the prepended image number is unaffected.
+    ``ext`` selects the file extension (".json" for parameter sidecars).
     """
-    filename = f"{next_output_number(output_dir)}-{sanitize_prompt(prompt, keep_digits=False)}.png"
+    filename = f"{next_output_number(output_dir)}-{sanitize_prompt(prompt, keep_digits=False)}{ext}"
     return output_dir / filename

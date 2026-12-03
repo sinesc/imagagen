@@ -165,6 +165,81 @@ def test_save_names_file_after_generated_prompt_not_current_prompt(
     assert (tmp_path / "output" / "1-photo-of-a-turtle.png").is_file()
 
 
+def _generate(client, ws, prompt="Photo of a turtle", **kw):
+    body = {"prompt": prompt, "width": 64, "height": 64, "steps": 2, "seed": 7}
+    body.update(kw)
+    client.post("/api/generate", json=body)
+    _wait_for(client, ws, "done")
+
+
+def test_save_json_sidecar(client, tmp_path):
+    """save_json writes the generation parameters as a numbered .json file
+    instead of the PNG (CTRL+click on the save button)."""
+    import json
+
+    with client.websocket_connect("/api/ws") as ws:
+        _generate(client, ws)
+        r = client.post("/api/save", json={
+            "prompt": "Photo of a turtle", "save_json": True,
+        })
+    assert r.status_code == 200
+    assert r.json()["path"] == "1-photo-of-a-turtle.json"
+    out = tmp_path / "output" / "1-photo-of-a-turtle.json"
+    assert out.is_file()
+    meta = json.loads(out.read_text(encoding="utf-8"))
+    assert meta["prompt"] == "Photo of a turtle"
+    assert meta["seed"] == 7
+    assert meta["format"] == "imagagen"
+    # the image itself was NOT written
+    assert not (tmp_path / "output" / "1-photo-of-a-turtle.png").exists()
+    # numbering counts .json files too (the canvas still shows the FIRST
+    # image - results only auto-set an empty canvas - so the name comes
+    # from that entity's prompt)
+    with client.websocket_connect("/api/ws") as ws:
+        _generate(client, ws, prompt="second")
+        r = client.post("/api/save", json={"prompt": "x", "save_json": True})
+    assert r.json()["path"] == "2-photo-of-a-turtle.json"
+
+
+def test_save_json_without_metadata(client, tmp_path):
+    """An uploaded image without generation metadata cannot be saved as
+    JSON (there is nothing to write)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64)).save(buf, format="PNG")
+    r = client.post("/api/canvas/upload", content=buf.getvalue())
+    assert r.status_code == 200
+    r = client.post("/api/save", json={"prompt": "x", "save_json": True})
+    assert r.status_code == 400
+    assert "metadata" in r.json()["error"]
+
+
+def test_png_meta_accepts_json_parameters(client):
+    """A dropped .json parameters file is parsed by /api/png-meta with the
+    same normalization as a PNG (config_id resolution for a known model)."""
+    import json
+
+    meta = {"format": "imagagen", "prompt": "json roundtrip",
+            "negative_prompt": "bad", "steps": 2, "cfg": 7.0, "seed": 7,
+            "width": 64, "height": 64, "model": "mock/mock.safetensors"}
+    r = client.post("/api/png-meta", content=json.dumps(meta).encode())
+    assert r.status_code == 200
+    j = r.json()
+    assert j["meta"]["prompt"] == "json roundtrip"
+    assert j["meta"]["config_id"] == "mock/mock.safetensors"
+    assert j["width"] == 64 and j["height"] == 64
+
+
+def test_png_meta_rejects_invalid_json(client):
+    r = client.post("/api/png-meta", content=b"{ not json")
+    assert r.status_code == 400
+    r = client.post("/api/png-meta", content=b"[1, 2]")
+    assert r.status_code == 400
+
+
 def test_generate_batch_seeds_and_completion_order(client, tmp_path):
     with client.websocket_connect("/api/ws") as ws:
         r = client.post("/api/generate", json={

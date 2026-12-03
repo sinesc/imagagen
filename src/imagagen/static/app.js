@@ -2843,6 +2843,27 @@ function wireThumbsDrop() {
   });
 }
 
+// Dropping a .json parameters file (the CTRL+click save output) onto the
+// prompt fields applies its settings exactly like a PNG metadata import,
+// but leaves the canvas untouched (no image to upload).
+async function importJson(file) {
+  try {
+    const text = await file.text();
+    const metaRes = await fetch("/api/png-meta", { method: "POST", body: text });
+    if (!metaRes.ok) {
+      const j = await metaRes.json().catch(() => null);
+      throw new Error(j?.error || `png-meta: ${metaRes.status}`);
+    }
+    const { meta, width, height } = await metaRes.json();
+    const note = await applyPngMeta(meta, width, height);
+    viewRefresh();
+    if (note) setStatus(note, true);
+    else setStatus(`Imported parameters from ${file.name}`);
+  } catch (e) {
+    setStatus(`Parameters import failed: ${e.message}`, true);
+  }
+}
+
 function wirePromptDrop() {
   for (const id of ["prompt", "negative"]) {
     const t = $(id);
@@ -2856,12 +2877,17 @@ function wirePromptDrop() {
       e.preventDefault();
       t.classList.remove("drop");
       const files = [...(e.dataTransfer?.files || [])];
-      const file = files.find((f) => f.type === "image/png" || /\.png$/i.test(f.name));
-      if (!file) {
-        setStatus("Drop a PNG file");
+      const png = files.find((f) => f.type === "image/png" || /\.png$/i.test(f.name));
+      if (png) {
+        importPng(png);
         return;
       }
-      importPng(file);
+      const json = files.find((f) => f.type === "application/json" || /\.json$/i.test(f.name));
+      if (json) {
+        importJson(json);
+        return;
+      }
+      setStatus("Drop a PNG or JSON file");
     });
   }
 }
@@ -3147,10 +3173,14 @@ function connectWS() {
 
 // ---------------- events ----------------
 $("btn-generate").onclick = generate;
-$("btn-save").onclick = async () => {
+$("btn-save").onclick = async (e) => {
+  // CTRL/CMD+click saves the generation parameters as a .json sidecar
+  // instead of the PNG (the Ctrl+S hotkey calls onclick() without an
+  // event, so it always saves the image).
+  const saveJson = Boolean(e && (e.ctrlKey || e.metaKey));
   try {
     await forceSync(); // the server saves ITS copy
-    const r = await api("/api/save", { prompt: $("prompt").value });
+    const r = await api("/api/save", { prompt: $("prompt").value, save_json: saveJson });
     setStatus(`Saved ${r.path}`);
   } catch (e) {
     setStatus(`Save failed: ${e.message}`, true);

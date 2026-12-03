@@ -284,6 +284,7 @@ class ThumbBody(BaseModel):
 
 class SaveBody(BaseModel):
     prompt: str
+    save_json: bool = False
 
 
 class SegmentationMaskBody(BaseModel):
@@ -1154,12 +1155,41 @@ def create_app(
         'parameters' chunk or standalone text chunks) plus the image
         dimensions, for drag&drop import in the UI."""
         data = await request.body()
+        # A dropped .json parameters file (Ctrl+click save output): parse it
+        # directly instead of as an image; width/height come from the
+        # metadata itself. Everything below (LoRA/style/config resolution)
+        # is shared with the PNG path, so JSON imports get the same
+        # normalization as PNG metadata imports.
+        if data.lstrip()[:1] == b"{":
+            # strict: a JSON object is the meta dict verbatim (parse_parameters
+            # would silently fall back to the legacy text parser on a broken
+            # file and import garbage)
+            try:
+                doc = json.loads(data.decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return JSONResponse(
+                    {"error": "could not read parameters"}, status_code=400
+                )
+            if not isinstance(doc, dict):
+                return JSONResponse(
+                    {"error": "could not read parameters"}, status_code=400
+                )
+            meta = doc
+            width = meta.get("width")
+            height = meta.get("height")
+            return await _png_meta_normalize(meta, width, height)
         try:
             img = Image.open(BytesIO(data))
             width, height = img.size
         except Exception:
             return JSONResponse({"error": "could not read image"}, status_code=400)
         meta = metadata.read_metadata(data)
+        return await _png_meta_normalize(meta, width, height)
+
+    async def _png_meta_normalize(meta: dict | None, width, height) -> dict:
+        """Shared normalization for /api/png-meta (PNG chunks or a dropped
+        JSON parameters file): styles/LoRAs out of foreign prompts, config
+        resolution, model_missing flagging."""
         # A1111/Forge images store the fully expanded prompt and no style
         # list, so the selected styles are resolved out of the expanded
         # prompt the same way Forge does (StyleStore.extract_styles). imagagen
@@ -1236,6 +1266,7 @@ def create_app(
                     if first in known:
                         meta["model_family"] = first
         return {"meta": meta, "width": width, "height": height}
+
 
     @app.post("/api/canvas/thumb")
     def set_canvas_from_thumb(body: ThumbBody) -> dict:
@@ -1479,8 +1510,39 @@ def create_app(
                 return prompt
         return fallback
 
+    def _origin_parameters() -> str | None:
+        """The raw 'parameters' PNG chunk of the current canvas entity, or
+        None when it has no generation metadata (uploads, foreign images)."""
+        cid = canvas.current_id()
+        info = canvas.entity_info(cid) if cid is not None else None
+        params = info.get("parameters") if info else None
+        return params if isinstance(params, str) and params.strip() else None
+
     @app.post("/api/save")
     def save(body: SaveBody) -> dict:
+        if body.save_json:
+            # Ctrl+click on the save button: write the generation parameters
+            # as a JSON sidecar instead of the image itself. Normalize
+            # through parse_parameters so legacy A1111-text chunks (from
+            # imported PNGs) come out in our JSON format.
+            params = _origin_parameters()
+            if params is None:
+                return JSONResponse(
+                    {"error": "no generation metadata for this image"}, status_code=400
+                )
+            try:
+                meta = metadata.parse_parameters(params)
+            except Exception:
+                return JSONResponse(
+                    {"error": "could not parse generation metadata"}, status_code=400
+                )
+            out = next_output_path(
+                config.output_dir, _origin_prompt(body.prompt), ext=".json"
+            )
+            out.write_text(
+                json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            return {"ok": True, "path": out.name}
         data = canvas.to_png_bytes()
         if data is None:
             return {"error": "canvas is empty"}
