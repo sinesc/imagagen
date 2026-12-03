@@ -15,7 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from .models import list_loras, lora_paths
+from .models import lora_paths
 from .styles import apply_one
 
 
@@ -46,7 +46,12 @@ _lock = threading.Lock()  # settings saves are rare; serialize them
 
 def settings_path(name: str, config) -> Path | None:
     """The .json path for a discovered LoRA (next to its .safetensors),
-    or None when the name is not a discovered LoRA."""
+    or None when the name is not a discovered LoRA.
+
+    This resolves the name through a fresh discovery, so it is for single
+    lookups only; loops over several LoRAs go through :func:`_settings_map`
+    or :func:`all_settings` instead (one scan, not one per name).
+    """
     f = lora_paths(config).get(name)
     return f.with_suffix(".json") if f else None
 
@@ -74,15 +79,42 @@ def _to_file(s: LoraSettings) -> dict:
     return {key: getattr(s, field) for field, key in _FILE_KEYS.items()}
 
 
-def get_settings(name: str, config) -> dict | None:
-    """Settings for one LoRA as a dict, or None when the LoRA is unknown or
-    has no settings file (a file may miss individual fields; those
-    default)."""
-    p = settings_path(name, config)
-    if p is None or not p.is_file():
+def _read_settings(path: Path) -> dict | None:
+    """Settings dict from a settings .json path, or None when the file does
+    not exist (a file may miss individual fields; those default)."""
+    if not path.is_file():
         return None
     with _lock:
-        return _to_file(_from_file(_read_file(p)))
+        return _to_file(_from_file(_read_file(path)))
+
+
+def get_settings(name: str, config) -> dict | None:
+    """Settings for one LoRA as a dict, or None when the LoRA is unknown or
+    has no settings file (see :func:`_read_settings`)."""
+    p = settings_path(name, config)
+    return None if p is None else _read_settings(p)
+
+
+def _settings_map(names, config) -> dict[str, dict]:
+    """name -> settings dict for the given names, with ONE LoRA tree scan.
+
+    Names that are not discovered or have no settings file are absent.
+    Callers that loop over LoRAs (activation texts, tags) must use this
+    instead of calling :func:`get_settings` per name, which would rescan
+    the whole tree every time (quadratic in the number of LoRAs on disk).
+    """
+    paths = lora_paths(config)
+    out: dict[str, dict] = {}
+    for name in names:
+        if name in out:
+            continue
+        p = paths.get(name)
+        if p is None:
+            continue
+        s = _read_settings(p.with_suffix(".json"))
+        if s is not None:
+            out[name] = s
+    return out
 
 
 def split_tags(text: str) -> list[str]:
@@ -104,8 +136,9 @@ def activation_tag_universe(
     contribute, in LoRA list order, deduped: the tag universe of a
     request."""
     out: list[str] = []
+    settings = _settings_map([n for n, _ in loras], config)
     for name, _weight in loras:
-        s = get_settings(name, config)
+        s = settings.get(name)
         if s is None:
             continue
         for tag in split_tags(s.get("optional activation text", "")):
@@ -137,8 +170,9 @@ def apply_lora_texts(
     their order). Negative text is never split into tags.
     """
     off = set(disabled_tags or ())
+    settings = _settings_map([n for n, _ in loras], config)
     for name, _weight in loras:
-        s = get_settings(name, config)
+        s = settings.get(name)
         if s is None:
             continue
         # get_settings dicts carry the .json file keys ("activation text",
@@ -153,13 +187,23 @@ def apply_lora_texts(
     return prompt, negative_prompt
 
 
-def all_settings(config) -> dict:
+def all_settings(config,
+                 paths: dict[str, Path] | None = None) -> dict:
     """name -> settings dict for every discovered LoRA that has a
-    settings file."""
+    settings file.
+
+    ``paths`` (name -> .safetensors path, see
+    :func:`imagagen.models.lora_paths`) reuses a discovery the caller
+    already made; without it the tree is scanned exactly ONCE here -- the
+    loop must never go through :func:`get_settings`, which would rescan it
+    per LoRA (quadratic, seconds on a deployment with hundreds of LoRAs).
+    """
+    if paths is None:
+        paths = lora_paths(config)
     return {
         n: s
-        for n in list_loras(config)
-        if (s := get_settings(n, config)) is not None
+        for n, p in paths.items()
+        if (s := _read_settings(p.with_suffix(".json"))) is not None
     }
 
 

@@ -104,17 +104,23 @@ def lora_files(config) -> dict[str, str]:
     return {name: fname for name, fname, _ in _discover_loras(config)}
 
 
-def loras_by_family(config) -> dict[str, list[str]]:
+def loras_by_family(config,
+                    paths: dict[str, Path] | None = None
+                    ) -> dict[str, list[str]]:
     """family -> LoRA names discovered under ``loras/<family>/``.
 
     The UI uses this to tell a LoRA of ANOTHER model family (its name is
     discovered under some family dir, but not the selected model's) from
     one whose file simply cannot be found at all (imported metadata whose
     LoRA path no longer exists here).
+
+    ``paths`` reuses a discovery the caller already made (see
+    :func:`lora_paths`) instead of scanning the tree again.
     """
     loras_dir = config.loras_dir
+    items = (lora_paths(config) if paths is None else paths).items()
     out: dict[str, list[str]] = {}
-    for name, _, path in _discover_loras(config):
+    for name, path in items:
         try:
             fam = path.relative_to(loras_dir).parts[0]
         except (ValueError, IndexError):
@@ -123,10 +129,16 @@ def loras_by_family(config) -> dict[str, list[str]]:
     return out
 
 
-def lora_paths(config) -> dict[str, Path]:
+def lora_paths(config, family: str | None = None) -> dict[str, Path]:
     """Discovered LoRA name -> its file path (e.g. for the settings .json
-    stored next to the .safetensors)."""
-    return {name: path for name, _, path in _discover_loras(config)}
+    stored next to the .safetensors). ``family`` restricts discovery to
+    ``loras/<family>/`` (see :func:`list_loras`).
+
+    Callers that need several views of the LoRA tree (names, settings, the
+    per-family split) should scan ONCE here and derive the rest from the
+    returned map: rescanning per LoRA is quadratic in the LoRA count.
+    """
+    return {name: path for name, _, path in _discover_loras(config, family)}
 
 
 def filter_loras_for_family(

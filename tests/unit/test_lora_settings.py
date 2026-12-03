@@ -4,10 +4,15 @@ and the optional-activation-text tag split the UI toggles work on."""
 import json
 from pathlib import Path
 
+import pytest
+
+from imagagen import models as model_module
 from imagagen.config import Config
 from imagagen.lora_settings import (
     activation_tag_universe,
+    all_settings,
     apply_lora_texts,
+    get_settings,
     split_tags,
 )
 
@@ -180,3 +185,60 @@ def test_disabled_tags_unknown_ones_are_inert(tmp_path):
         "a cat", "", [("q", 1.0)], config, ["a tag of a removed lora"]
     )
     assert prompt == "a cat, only tag"
+
+
+# ---------------- one LoRA tree scan per call ----------------
+# Resolving every LoRA through get_settings/settings_path rescanned the
+# whole loras/ tree per LoRA (quadratic: seconds with ~400 LoRAs on disk,
+# which delayed the UI when a preset switched the model configuration).
+
+@pytest.fixture
+def walk_counter(monkeypatch):
+    """Counts imagagen.models._discover_loras calls (one LoRA tree scan)."""
+    calls: list[str | None] = []
+    real = model_module._discover_loras
+
+    def counting(*args, **kwargs):
+        calls.append(args[1] if len(args) > 1 else kwargs.get("family"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(model_module, "_discover_loras", counting)
+    return calls
+
+
+def test_all_settings_scans_once_and_matches_get_settings(tmp_path, walk_counter):
+    config = make_config(tmp_path)
+    for i in range(20):
+        add_lora(config, f"l{i}", **{"description": f"d{i}"})
+    add_lora(config, "nosettings")  # no .json -> absent
+    expected = get_settings("l7", config)
+    walk_counter.clear()
+    settings = all_settings(config)
+    assert len(settings) == 20
+    assert settings["l7"] == expected
+    assert "nosettings" not in settings
+    assert len(walk_counter) == 1, f"scanned {len(walk_counter)} times"
+
+
+def test_apply_lora_texts_scans_once(tmp_path, walk_counter):
+    config = make_config(tmp_path)
+    for i in range(20):
+        add_lora(config, f"l{i}", **{"activation text": f"a{i}"})
+    walk_counter.clear()
+    prompt, _ = apply_lora_texts(
+        "cat", "", [(f"l{i}", 1.0) for i in range(20)], config
+    )
+    assert prompt == "cat, " + ", ".join(f"a{i}" for i in range(20))
+    assert len(walk_counter) == 1, f"scanned {len(walk_counter)} times"
+
+
+def test_activation_tag_universe_scans_once(tmp_path, walk_counter):
+    config = make_config(tmp_path)
+    for i in range(20):
+        add_lora(config, f"l{i}", **{"optional activation text": f"t{i}"})
+    walk_counter.clear()
+    tags = activation_tag_universe(
+        [(f"l{i}", 1.0) for i in range(20)] * 2, config
+    )
+    assert tags == [f"t{i}" for i in range(20)]
+    assert len(walk_counter) == 1, f"scanned {len(walk_counter)} times"

@@ -507,6 +507,43 @@ def test_loras_family_filter(client, tmp_path):
     assert client.get("/api/loras?family=nope").json()["loras"] == []
 
 
+def test_loras_endpoint_scans_the_tree_once(client, tmp_path, monkeypatch):
+    """/api/loras must derive names, settings and by_family from ONE LoRA
+    tree scan.
+
+    Regression: all_settings used to resolve each LoRA's path through a
+    fresh discovery, so the request rescanned loras/ once per LoRA --
+    quadratic, i.e. seconds with ~400 LoRAs on disk. The UI awaits this
+    endpoint while applying a preset that switches the model configuration,
+    so that delay hid the new generation parameters for seconds.
+    """
+    from imagagen import models as model_module
+
+    scans = []
+    real_discover = model_module._discover_loras
+
+    def counting_discover(*args, **kwargs):
+        scans.append(args[1] if len(args) > 1 else kwargs.get("family"))
+        return real_discover(*args, **kwargs)
+
+    monkeypatch.setattr(model_module, "_discover_loras", counting_discover)
+    for family, prefix, count in (("sdxl", "s", 3), ("flux", "f", 2)):
+        d = tmp_path / "loras" / family
+        d.mkdir(parents=True, exist_ok=True)
+        for i in range(count):
+            (d / f"{prefix}{i}.safetensors").touch()
+            (d / f"{prefix}{i}.json").write_text('{"description": "d"}')
+    scans.clear()
+    body = client.get("/api/loras?family=sdxl").json()
+    assert body["loras"] == ["s0", "s1", "s2"]
+    # settings and by_family stay unfiltered (a foreign-family row keeps its
+    # description/preferred weight in the UI), but from the same scan
+    assert len(body["settings"]) == 5
+    assert body["by_family"] == {"sdxl": ["s0", "s1", "s2"],
+                                 "flux": ["f0", "f1"]}
+    assert len(scans) == 1, f"loras/ discovered {len(scans)} times"
+
+
 def test_generate_ignores_foreign_family_loras(client, tmp_path):
     """A LoRA discovered under another family's dir does not match the
     selected model: it is IGNORED (kept out of the applied list, recorded

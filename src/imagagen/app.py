@@ -48,7 +48,7 @@ from .model_configs import (
 from .models import (
     ModelRegistry,
     filter_loras_for_family,
-    list_loras,
+    lora_paths,
     loras_by_family,
     resolve_lora_names,
 )
@@ -513,10 +513,19 @@ def create_app(
         # family filters to loras/<family>/ so the UI only offers LoRAs
         # for the selected model's family (default: all, as before);
         # by_family lets the UI tell a LoRA of another family (padlock)
-        # from one whose file cannot be found at all (❌)
-        return {"loras": list_loras(config, family=family),
-                "settings": all_settings(config),
-                "by_family": loras_by_family(config)}
+        # from one whose file cannot be found at all (❌).
+        # All three fields come from ONE tree scan (settings/by_family stay
+        # unfiltered: the UI shows a foreign-family row's description and
+        # preferred weight too). Scanning per field, and per LoRA inside
+        # all_settings, made this quadratic in the LoRA count -- seconds
+        # with ~400 LoRAs, and the UI blocks on it when a preset switches
+        # the model configuration.
+        paths = lora_paths(config)
+        by_family = loras_by_family(config, paths=paths)
+        return {"loras": list(paths) if family is None
+                else by_family.get(family, []),
+                "settings": all_settings(config, paths=paths),
+                "by_family": by_family}
 
     @app.post("/api/loras/settings")
     def lora_settings_save(body: LoraSettingsBody) -> dict:
