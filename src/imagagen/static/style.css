@@ -345,6 +345,11 @@ button.mini.icon {
 }
 #prompt { height: 92px; }
 #negative { height: 30px; }
+/* the negative prompt shares its row with the save-params button (the
+   textarea gives up the horizontal space) */
+#prompts .negative-row { display: flex; gap: 0.45rem; align-items: stretch; }
+#prompts .negative-row #negative { flex: 1; min-width: 0; }
+#btn-save-params { flex: none; width: 2.6rem; }
 /* caption-section and LoRA activation toggle tags (the row under the
    negative prompt); active = folded into the prompt. Reference tags use the
    toolbar's active accent, LoRA activation tags green. */

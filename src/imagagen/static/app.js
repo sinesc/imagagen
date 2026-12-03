@@ -1272,14 +1272,11 @@ function setGenerating(on) {
   syncGenerateEnabled();
 }
 
-async function generate() {
-  if (state.generating) {
-    await api("/api/interrupt", { job: state.job });
-    setGenerating(false);
-    return;
-  }
-  statusIsError = false;
-  const body = {
+// the /api/generate payload built from the current controls. Shared with
+// /api/save-params (the JSON button next to the negative prompt), so the
+// settings snapshot can never drift from what a real generate sends.
+function buildGenerateBody() {
+  return {
     prompt: $("prompt").value,
     negative_prompt: $("negative").value,
     width: parseInt($("width").value, 10),
@@ -1313,6 +1310,16 @@ async function generate() {
     // outpaint source placement (normalized [0,1], canvas overlay)
     placement: [state.outpaintPlacement.x, state.outpaintPlacement.y],
   };
+}
+
+async function generate() {
+  if (state.generating) {
+    await api("/api/interrupt", { job: state.job });
+    setGenerating(false);
+    return;
+  }
+  statusIsError = false;
+  const body = buildGenerateBody();
   // THIS is where thumbnails are removed: unpinning alone never deletes
   // one, the generation drops every unpinned entry now (the server evicts
   // their entities at the same moment). Pinned thumbnails are retained (the
@@ -3181,6 +3188,17 @@ $("btn-save").onclick = async (e) => {
   try {
     await forceSync(); // the server saves ITS copy
     const r = await api("/api/save", { prompt: $("prompt").value, save_json: saveJson });
+    setStatus(`Saved ${r.path}`);
+  } catch (e) {
+    setStatus(`Save failed: ${e.message}`, true);
+  }
+};
+// the JSON button right of the negative prompt: snapshot the CURRENT UI
+// settings (not the selected thumbnail's PNG metadata) as a .json
+// parameters file, same format as the SHIFT+click save sidecar
+$("btn-save-params").onclick = async () => {
+  try {
+    const r = await api("/api/save-params", buildGenerateBody());
     setStatus(`Saved ${r.path}`);
   } catch (e) {
     setStatus(`Save failed: ${e.message}`, true);

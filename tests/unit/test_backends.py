@@ -136,3 +136,27 @@ def test_device_tensor_makes_non_contiguous_input_c_contiguous():
     t = device_tensor(src, torch.device("cpu"))
     assert t.numpy().flags.c_contiguous
     assert np.array_equal(t.numpy(), src)
+
+
+def test_resolve_defaults_per_family():
+    """The single source of truth for the "model default" sentinel
+    (steps/cfg <= 0): the backends' sampling code and /api/save-params
+    both read these built-ins."""
+    from imagagen.backends import ModelBackend
+    from imagagen.backends.flux import FluxBackend
+    from imagagen.backends.krea2 import Krea2Backend
+    from imagagen.backends.zimage import ZImageBackend
+
+    assert ModelBackend.resolve_defaults() == (20, 7.0)
+    assert MockBackend.resolve_defaults() == (20, 7.0)
+    assert ZImageBackend.resolve_defaults() == (8, 1.0)
+    # Flux: the cfg value is the guidance in distilled mode, the classic
+    # CFG built-in otherwise
+    assert FluxBackend.resolve_defaults(distilled=True) == (20, 3.5)
+    assert FluxBackend.resolve_defaults(distilled=False) == (20, 1.0)
+    # schnell-class checkpoint: 4 steps, a distilled request demotes to
+    # classic CFG 1.0
+    assert FluxBackend.resolve_defaults(
+        distilled=True, supports_distilled=False) == (4, 1.0)
+    assert Krea2Backend.resolve_defaults() == (12, 1.5)
+    assert Krea2Backend.resolve_defaults(turbo=True) == (8, 1.0)

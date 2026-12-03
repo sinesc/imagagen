@@ -217,6 +217,72 @@ def test_save_json_without_metadata(client, tmp_path):
     assert "metadata" in r.json()["error"]
 
 
+def test_save_params_ui_snapshot(client, tmp_path):
+    """/api/save-params writes the CURRENT UI settings as a .json file
+    (no generation, no canvas metadata needed): the "model default"
+    sentinels resolve to concrete backend built-ins and a random seed is
+    drawn for seed == -1."""
+    import json
+
+    r = client.post("/api/save-params", json={
+        "prompt": "ui snapshot", "negative_prompt": "bad",
+        "width": 64, "height": 64, "steps": -1, "cfg": -1, "seed": -1,
+    })
+    assert r.status_code == 200
+    assert r.json()["path"] == "1-ui-snapshot.json"
+    out = tmp_path / "output" / "1-ui-snapshot.json"
+    assert out.is_file()
+    meta = json.loads(out.read_text(encoding="utf-8"))
+    assert meta["format"] == "imagagen"
+    assert meta["prompt"] == "ui snapshot"
+    assert meta["negative_prompt"] == "bad"
+    # concrete values, never the -1/null sentinels (MockBackend mirrors
+    # the SDXL built-ins)
+    assert meta["steps"] == 20
+    assert meta["cfg"] == 7.0
+    assert meta["seed"] != -1
+    assert meta["sampler"] == "Euler a"
+    assert meta["scheduler"] == "Karras"
+    assert meta["model_family"] == "sdxl"
+    assert meta["model_config"]
+    # the image itself was NOT written
+    assert not (tmp_path / "output" / "1-ui-snapshot.png").exists()
+
+
+def test_save_params_matches_sidecar(client, tmp_path):
+    """The UI snapshot and the SHIFT+click sidecar of the SAME settings
+    produce identical JSON (the mock backend's display name/hash are
+    fake, so those two keys are excluded)."""
+    import json
+
+    body = {"prompt": "parity", "negative_prompt": "neg", "width": 64,
+            "height": 64, "steps": 2, "cfg": 5.0, "seed": 7}
+    with client.websocket_connect("/api/ws") as ws:
+        _generate(client, ws, **body)
+        r = client.post("/api/save", json={"prompt": "parity",
+                                           "save_json": True})
+    side = json.loads((tmp_path / "output" / r.json()["path"])
+                      .read_text(encoding="utf-8"))
+    r = client.post("/api/save-params", json=body)
+    snap = json.loads((tmp_path / "output" / r.json()["path"])
+                      .read_text(encoding="utf-8"))
+    for m in (side, snap):
+        m.pop("model")       # mock: "Mock Model" vs the registry name
+        m.pop("model_hash")  # mock: no checkpoint file
+    assert side == snap
+
+
+def test_save_params_rejects_bad_request(client):
+    """The same rejections as /api/generate (auto size without an inpaint
+    mode, unknown model id)."""
+    r = client.post("/api/save-params", json={"prompt": "x", "width": -1})
+    assert r.status_code == 400
+    assert "auto size" in r.json()["error"]
+    r = client.post("/api/save-params", json={"prompt": "x",
+                                              "model_id": "nope/nope"})
+    assert r.status_code == 400
+
+
 def test_png_meta_accepts_json_parameters(client):
     """A dropped .json parameters file is parsed by /api/png-meta with the
     same normalization as a PNG (config_id resolution for a known model)."""

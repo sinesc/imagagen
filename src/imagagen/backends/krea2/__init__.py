@@ -66,7 +66,6 @@ transformer, the Flux pattern).
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 from pathlib import Path
@@ -96,6 +95,9 @@ from .. import (
     report_phase,
     shared_enc_cache,
 )
+from .. import (
+    model_hash as _model_hash,
+)
 from .lora import module_in_features, parse_krea2_lora
 from .transformer import (
     DeltaLinear,
@@ -106,18 +108,6 @@ from .transformer import (
     _rotate,
 )
 from .vae import denormalize_latent, load_krea2_vae, normalize_latent
-
-
-def _model_hash(path: str) -> str:
-    """md5[:16] of the first 100 MB of the checkpoint (the PNG "Model hash")."""
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            if f.tell() >= 100 * 2**20:
-                break
-    return h.hexdigest()[:16]
-
 
 log = logging.getLogger(__name__)
 
@@ -343,6 +333,19 @@ class Krea2Backend(ModelBackend):
     default_scheduler = "Flow"
     supports_loras = True  # runtime additive deltas (see _apply_loras)
     is_krea2 = True
+
+    @classmethod
+    def resolve_defaults(
+        cls,
+        distilled: bool = False,
+        turbo: bool = False,
+        supports_distilled: bool = True,
+    ) -> tuple[int, float]:
+        # per checkpoint class: raw 12 steps / standard CFG 1.5,
+        # turbo 8 steps / no CFG (cfg 1.0)
+        if turbo:
+            return DEFAULT_STEPS_TURBO, DEFAULT_CFG_TURBO
+        return DEFAULT_STEPS_RAW, DEFAULT_CFG_RAW
 
     def __init__(self, info, device, config=None) -> None:
         self.model_id = info.id
@@ -1026,11 +1029,10 @@ class Krea2Backend(ModelBackend):
         # checkpoint class's built-ins: raw 12 steps / standard CFG 1.5 /
         # resolution-derived mu, turbo 8 steps / no CFG / pinned mu
         turbo = request.turbo
-        steps = request.steps if request.steps > 0 else (
-            DEFAULT_STEPS_TURBO if turbo else DEFAULT_STEPS_RAW)
+        d_steps, d_cfg = self.resolve_defaults(turbo=turbo)
+        steps = request.steps if request.steps > 0 else d_steps
         steps = max(1, steps)
-        cfg = request.cfg if request.cfg > 0 else (
-            DEFAULT_CFG_TURBO if turbo else DEFAULT_CFG_RAW)
+        cfg = request.cfg if request.cfg > 0 else d_cfg
         do_cfg = cfg > 1.0
 
         # --- text encode --- deterministic per prompt: identical prompts

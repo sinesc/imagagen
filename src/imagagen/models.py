@@ -242,6 +242,29 @@ class ModelInfo:
         return {"id": self.id, "name": self.name, "family": self.family}
 
 
+def backend_class_for_family(family: str):
+    """The backend CLASS for a checkpoint family, WITHOUT instantiating
+    (cheap access to the class-level defaults: default_sampler /
+    default_scheduler / resolve_defaults). Mirrors
+    ``ModelRegistry._new_backend``'s dispatch; the lazy imports keep a
+    family with no checkpoint on disk from forcing its heavy deps."""
+    if family == "flux":
+        from .backends.flux import FluxBackend
+
+        return FluxBackend
+    if family == "zimage":
+        from .backends.zimage import ZImageBackend
+
+        return ZImageBackend
+    if family == "krea2":
+        from .backends.krea2 import Krea2Backend
+
+        return Krea2Backend
+    from .backends.sdxl import SdxlBackend
+
+    return SdxlBackend
+
+
 class _GpuState:
     """Per-GPU residency state: one GPU-resident copy, one RAM-parked copy,
     one RLock.
@@ -401,28 +424,12 @@ class ModelRegistry:
         memdbg.stamp("unload_all-end")
 
     def _new_backend(self, info: ModelInfo, device):
-        """Instantiate the backend for ``info.family``.
-
-        Lazy import so a family with no checkpoint on disk never forces its
-        (heavy) dependencies to load.
-        """
+        """Instantiate the backend for ``info.family`` (see
+        :func:`backend_class_for_family` for the class dispatch)."""
         import torch
 
-        if info.family == "flux":
-            from .backends.flux import FluxBackend
-
-            return FluxBackend(info, torch.device(device), config=self.config)
-        if info.family == "zimage":
-            from .backends.zimage import ZImageBackend
-
-            return ZImageBackend(info, torch.device(device), config=self.config)
-        if info.family == "krea2":
-            from .backends.krea2 import Krea2Backend
-
-            return Krea2Backend(info, torch.device(device), config=self.config)
-        from .backends.sdxl import SdxlBackend
-
-        return SdxlBackend(info, torch.device(device), config=self.config)
+        cls = backend_class_for_family(info.family)
+        return cls(info, torch.device(device), config=self.config)
 
     def _load_backend_locked(
         self, state: _GpuState, model_id: str,

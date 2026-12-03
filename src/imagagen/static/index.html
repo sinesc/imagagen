@@ -124,7 +124,11 @@
           </span>
           <textarea id="prompt" placeholder="Enter a prompt or drag a previously generated image here. Everything after # on a line is ignored."></textarea>
         </label>
-        <textarea id="negative" placeholder="Negative prompt"></textarea>
+        <div class="negative-row">
+          <textarea id="negative" placeholder="Negative prompt"></textarea>
+          <button id="btn-save-params" class="mini"
+            title="save the current UI settings as a .json parameters file (same format as Shift+click on Save)">JSON</button>
+        </div>
         <div id="ref-sections" class="hidden" title="prompt tags the reference image and the selected LoRAs inject into the prompt (click to switch a tag off/on)"></div>
       </div>
       <div id="toolbar">

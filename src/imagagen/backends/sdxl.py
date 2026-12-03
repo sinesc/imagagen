@@ -110,7 +110,6 @@ Self attention guidance (SAG, Forge builtin extension; see sag.py):
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 import threading
@@ -125,7 +124,6 @@ from ..sag import SagRecorder, compute_sag_mask, create_blur_map, install_sag_ho
 from ..soft_inpaint import adaptive_change_alpha, latent_blend
 from . import (
     _PARAM_INIT_LOCK,
-    DEFAULT_CFG,
     PHASE_DENOISING,
     PHASE_ENCODING,
     GenerateRequest,
@@ -135,6 +133,9 @@ from . import (
     format_loras,
     report_phase,
     shared_enc_cache,
+)
+from . import (
+    model_hash as _model_hash,
 )
 
 # fp16 pipelines are intentionally offloaded to CPU between generations to
@@ -410,16 +411,6 @@ def _quantize_unet_nf4(unet, device) -> int:
         setattr(parent, last, to_nf4(module))
         n += 1
     return n
-
-
-def _model_hash(path: str) -> str:
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            if f.tell() >= 100 * 2**20:
-                break
-    return h.hexdigest()[:16]
 
 
 class SdxlBackend(ModelBackend):
@@ -1058,8 +1049,9 @@ class SdxlBackend(ModelBackend):
             # the "model default" sentinel (request.steps/cfg <= 0) resolves
             # to the built-in values (the PNG metadata records these
             # effective values via the result, not the raw request)
-            steps = request.steps if request.steps > 0 else 20
-            cfg = request.cfg if request.cfg > 0 else DEFAULT_CFG
+            d_steps, d_cfg = self.resolve_defaults()
+            steps = request.steps if request.steps > 0 else d_steps
+            cfg = request.cfg if request.cfg > 0 else d_cfg
             # --- sampler / scheduler registries (Phase 5 grows these into plugins) ---
             sampler_name = request.sampler or self.default_sampler
             scheduler_name = request.scheduler or self.default_scheduler

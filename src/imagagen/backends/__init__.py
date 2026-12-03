@@ -7,6 +7,7 @@ environments without a GPU.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
@@ -44,6 +45,23 @@ _PARAM_INIT_LOCK = threading.RLock()
 #: built-in CFG when neither the user (sentinel -1) nor the model
 #: configuration provide an override (A1111's universal default)
 DEFAULT_CFG = 7.0
+
+#: the "model default" step count built-in (families override via
+#: :meth:`ModelBackend.resolve_defaults`)
+DEFAULT_STEPS = 20
+
+
+def model_hash(path) -> str:
+    """md5[:16] of the first 100 MB of the checkpoint (the PNG "Model
+    hash"). Shared by all real backends (they set ``model_hash`` at load)
+    and by /api/save-params (which records it WITHOUT loading the model)."""
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+            if f.tell() >= 100 * 2**20:
+                break
+    return h.hexdigest()[:16]
 
 #: default LRU cap for a model's prompt-encoding cache
 _ENC_CACHE_MAX = 8
@@ -284,6 +302,23 @@ class ModelBackend(ABC):
     #: (False: unload is a no-op and the model stays resident)
     can_park: bool = False
 
+    @classmethod
+    def resolve_defaults(
+        cls,
+        distilled: bool = False,
+        turbo: bool = False,
+        supports_distilled: bool = True,
+    ) -> tuple[int, float]:
+        """The built-in ``(steps, cfg)`` the "model default" sentinel
+        (request.steps/cfg <= 0) resolves to. THE single source of truth:
+        the backends' sampling code calls this, and /api/save-params uses
+        it to record concrete values for a UI-settings snapshot without
+        loading the model. ``distilled``/``supports_distilled`` are Flux
+        only (the cfg value is the guidance in distilled mode, the classic
+        CFG otherwise; a schnell-class checkpoint lacks the guidance
+        embedding), ``turbo`` is Krea 2 only."""
+        return DEFAULT_STEPS, DEFAULT_CFG
+
     @abstractmethod
     def generate(
         self, request: GenerateRequest, progress: ProgressCallback | None = None
@@ -397,8 +432,9 @@ class MockBackend(ModelBackend):
         # the "model default" sentinel (steps/cfg <= 0) resolves to the
         # built-in values, as the real backends do (the PNG metadata
         # records the effective values the backend used)
-        steps = request.steps if request.steps > 0 else 20
-        cfg = request.cfg if request.cfg > 0 else DEFAULT_CFG
+        d_steps, d_cfg = self.resolve_defaults()
+        steps = request.steps if request.steps > 0 else d_steps
+        cfg = request.cfg if request.cfg > 0 else d_cfg
         rng = np.random.default_rng(seed)
         h, w = request.height, request.width
         yy, xx = np.mgrid[0:h, 0:w]

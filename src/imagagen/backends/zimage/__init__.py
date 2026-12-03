@@ -42,7 +42,6 @@ swap. ``text-encoder-device = cpu`` keeps the encoder in system RAM.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 from pathlib import Path
@@ -68,20 +67,11 @@ from .. import (
     report_phase,
     shared_enc_cache,
 )
+from .. import (
+    model_hash as _model_hash,
+)
 from .lora import ParamDelta, parse_zimage_lora
 from .transformer import RMSNorm, ScaledFp8Linear, ZImageTransformer
-
-
-def _model_hash(path: str) -> str:
-    """md5[:16] of the first 100 MB of the checkpoint (the PNG "Model hash")."""
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            if f.tell() >= 100 * 2**20:
-                break
-    return h.hexdigest()[:16]
-
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +139,17 @@ class ZImageBackend(ModelBackend):
     default_scheduler = "Flow"
     supports_loras = True  # runtime additive deltas (see _apply_loras)
     is_zimage = True
+
+    @classmethod
+    def resolve_defaults(
+        cls,
+        distilled: bool = False,
+        turbo: bool = False,
+        supports_distilled: bool = True,
+    ) -> tuple[int, float]:
+        # Z-Image-Turbo's official 8-step schedule; the model is
+        # single-pass (no CFG), so the effective cfg is always 1.0
+        return DEFAULT_STEPS, DEFAULT_CFG
 
     def __init__(self, info, device, config=None) -> None:
         self.model_id = info.id
@@ -667,7 +668,7 @@ class ZImageBackend(ModelBackend):
         # the "model default" sentinel (request.steps <= 0) resolves to the
         # built-in 8-step Turbo schedule; cfg is always the effective 1.0
         # (single-pass model, no CFG / guidance embedding)
-        steps = request.steps if request.steps > 0 else DEFAULT_STEPS
+        steps = request.steps if request.steps > 0 else self.resolve_defaults()[0]
         steps = max(1, steps)
 
         # --- text encode --- deterministic per prompt: identical prompts

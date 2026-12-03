@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import threading
 import uuid
 from io import BytesIO
@@ -25,6 +26,9 @@ from .backends import (
     PHASE_TEXT,
     GenerateRequest,
     ModelBackend,
+)
+from .backends import (
+    model_hash as _model_hash,
 )
 from .canvas import Canvas, _decode_mask, _decode_png, transform_mask
 from .config import Config, ensure_dirs, load_config
@@ -47,6 +51,7 @@ from .model_configs import (
 )
 from .models import (
     ModelRegistry,
+    backend_class_for_family,
     filter_loras_for_family,
     lora_paths,
     loras_by_family,
@@ -147,8 +152,10 @@ class _MockRegistry:
         if model_id != self._backend.model_id:
             return None
         # family mirrors ModelInfo (the mock is an SDXL stand-in); endpoints
-        # like /api/samplers read it
-        return types.SimpleNamespace(name=self._backend.name, family="sdxl")
+        # like /api/samplers read it. path=None: the mock has no checkpoint
+        # file (/api/save-params skips the file hash for it)
+        return types.SimpleNamespace(name=self._backend.name, family="sdxl",
+                                     path=None)
 
     def current_id(self) -> str | None:
         return self._backend.model_id
@@ -285,6 +292,12 @@ class ThumbBody(BaseModel):
 class SaveBody(BaseModel):
     prompt: str
     save_json: bool = False
+
+
+class _PrepareError(Exception):
+    """A /api/generate or /api/save-params request rejected during the
+    shared preparation step (_prepare_generation); the message becomes the
+    400 error body."""
 
 
 class SegmentationMaskBody(BaseModel):
@@ -742,14 +755,16 @@ def create_app(
         return {"styles": app.state.style_store.all()}
 
     # --- generation ---
-    @app.post("/api/generate")
-    def generate(body: GenerateBody) -> dict:
+    def _prepare_generation(body: GenerateBody) -> dict:
+        """Resolve everything /api/generate and /api/save-params share:
+        the configuration entry, the effective settings (resolve_settings),
+        the family-filtered LoRAs, the style/LoRA-applied prompt texts and
+        the metadata building blocks. Raises :class:`_PrepareError` (-> 400)
+        on any rejection."""
         # the auto-size sentinel (-1) resolves from the mask bounding box,
         # which only exists for the inpaint modes
         if body.mode == "generate" and (body.width == -1 or body.height == -1):
-            return JSONResponse(
-                {"error": "auto size (-1) requires an inpaint mode"},
-                status_code=400)
+            raise _PrepareError("auto size (-1) requires an inpaint mode")
         # model_id here is a *configuration* id (Phase 4): files in
         # user/model-configs/ or the in-memory default of an unconfigured model.
         # Default-override resolution (concept.md): user setting -> (only
@@ -761,7 +776,7 @@ def create_app(
                 entries = app.state.config_store.entries()
                 cfg_id = entries[0].id if entries else None
             if cfg_id is None:
-                return {"error": "no model available"}
+                raise _PrepareError("no model available")
             entry = app.state.config_store.resolve(cfg_id)
             app.state.last_config_id = entry.id
             sampler, scheduler, cfg, rsteps, loras, sag_enabled = (
@@ -777,7 +792,7 @@ def create_app(
             )
             sag_section = mode_section(entry, body.mode)
         except ConfigError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            raise _PrepareError(str(e)) from e
         model_id = entry.model_id
         # A LoRA discovered under ANOTHER family's dir does not match the
         # selected checkpoint: ignore it (logged, and recorded as disabled
@@ -841,7 +856,7 @@ def create_app(
             wildcards.validate(negative_prompt, config.wildcards_dir)
         except wildcards.WildcardError as e:
             log.error("generate: %s", e)
-            return JSONResponse({"error": str(e)}, status_code=400)
+            raise _PrepareError(str(e)) from e
         meta_styles = [
             {
                 "name": name,
@@ -863,6 +878,32 @@ def create_app(
                     "negative_prompt": s.negative_prompt,
                     "enabled": False,
                 })
+        return {
+            "entry": entry,
+            "info": info,
+            "family": family,
+            "sampler": sampler,
+            "scheduler": scheduler,
+            "cfg": cfg,
+            "rsteps": rsteps,
+            "sag_section": sag_section,
+            "sag_enabled": sag_enabled,
+            "loras": loras,
+            "disabled_loras": disabled_loras,
+            "prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "meta_styles": meta_styles,
+            "applied_tags": applied_tags,
+        }
+
+    @app.post("/api/generate")
+    def generate(body: GenerateBody) -> dict:
+        try:
+            ctx = _prepare_generation(body)
+        except _PrepareError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        entry = ctx["entry"]
+        sag_section = ctx["sag_section"]
         # the reference image rides on the request exactly like the
         # img2img base image: resolved in-process from the canvas store
         # (the same path as /api/canvas/image.png); JSON callers never
@@ -876,8 +917,8 @@ def create_app(
             reference_image = _decode_png(canvas.entity_png(
                 body.reference_image_id))
         req = GenerateRequest(
-            prompt=prompt,
-            negative_prompt=negative_prompt,
+            prompt=ctx["prompt"],
+            negative_prompt=ctx["negative_prompt"],
             reference_image=reference_image,
             reference_sections=body.reference_sections,
             width=body.width,
@@ -887,17 +928,17 @@ def create_app(
             # on the request and the *backend* resolves its built-in default
             # (Flux's built-ins differ from SDXL's, so they cannot be
             # resolved here)
-            steps=rsteps if rsteps is not None else -1,
-            cfg=cfg if cfg is not None else -1,
+            steps=ctx["rsteps"] if ctx["rsteps"] is not None else -1,
+            cfg=ctx["cfg"] if ctx["cfg"] is not None else -1,
             # the distilled (Flux) / turbo (Krea 2) flags are configuration
             # properties (not user form fields): they come straight from the
             # selected entry (inert on the other families)
             distilled=entry.distilled,
             turbo=entry.turbo,
             seed=body.seed,
-            sampler=sampler,
-            scheduler=scheduler,
-            loras=loras,
+            sampler=ctx["sampler"],
+            scheduler=ctx["scheduler"],
+            loras=ctx["loras"],
             # soft inpainting: like SAG, the enabled flag AND the option
             # values come from the model configuration — but i2i ONLY
             # (mode_section returns the i2i section for the inpaint modes,
@@ -924,7 +965,7 @@ def create_app(
             # metadata carries the Forge sag_* keys unconditionally, like
             # the extension
             sag=SelfAttentionGuidance(
-                enabled=sag_enabled, scale=sag_section.sag_scale,
+                enabled=ctx["sag_enabled"], scale=sag_section.sag_scale,
                 blur_sigma=sag_section.sag_blur_sigma,
                 threshold=sag_section.sag_threshold),
         )
@@ -938,14 +979,14 @@ def create_app(
                                 placement=body.placement)
         except GenerationError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        job = queue.submit(model_id, req, body.batch_size, plan=plan,
+        job = queue.submit(entry.model_id, req, body.batch_size, plan=plan,
                            meta_prompt=body.prompt,
                            meta_negative=body.negative_prompt,
-                           meta_styles=meta_styles,
+                           meta_styles=ctx["meta_styles"],
                            # recorded in the metadata but NOT applied
-                           meta_disabled_loras=disabled_loras,
+                           meta_disabled_loras=ctx["disabled_loras"],
                            # the activation-text tags that were applied
-                           meta_activation_tags=applied_tags or None,
+                           meta_activation_tags=ctx["applied_tags"] or None,
                            # the configuration NAME rides to the PNG metadata
                            # so an import re-selects it
                            meta_config_name=entry.name)
@@ -1527,6 +1568,19 @@ def create_app(
         params = info.get("parameters") if info else None
         return params if isinstance(params, str) and params.strip() else None
 
+    def _write_params_json(params_text: str, prompt: str) -> Path:
+        """Write a parameters text through the SHARED sidecar pipeline:
+        normalize via parse_parameters (so legacy A1111-text chunks come
+        out in our JSON format) and dump indent-2 JSON to the next
+        numbered .json in the output dir. Used by /api/save (save_json)
+        and /api/save-params, so both outputs are format-identical."""
+        meta = metadata.parse_parameters(params_text)
+        out = next_output_path(config.output_dir, prompt, ext=".json")
+        out.write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        return out
+
     @app.post("/api/save")
     def save(body: SaveBody) -> dict:
         if body.save_json:
@@ -1541,23 +1595,139 @@ def create_app(
                     {"error": "no generation metadata for this image"}, status_code=400
                 )
             try:
-                meta = metadata.parse_parameters(params)
+                out = _write_params_json(params, _origin_prompt(body.prompt))
             except Exception:
                 return JSONResponse(
                     {"error": "could not parse generation metadata"}, status_code=400
                 )
-            out = next_output_path(
-                config.output_dir, _origin_prompt(body.prompt), ext=".json"
-            )
-            out.write_text(
-                json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
             return {"ok": True, "path": out.name}
         data = canvas.to_png_bytes()
         if data is None:
             return {"error": "canvas is empty"}
         out = next_output_path(config.output_dir, _origin_prompt(body.prompt))
         out.write_bytes(data)
+        return {"ok": True, "path": out.name}
+
+    @app.post("/api/save-params")
+    def save_params(body: GenerateBody) -> dict:
+        """Save the CURRENT UI settings (the same payload as /api/generate,
+        nothing is generated) as a numbered .json parameters file: the
+        same build_parameters -> parse_parameters -> indent-2 JSON
+        pipeline as the SHIFT+click save sidecar, so the two formats
+        cannot drift. Unlike the sidecar (which exports the selected
+        thumbnail's PNG metadata), this records what the controls are
+        set to right now, with the "model default" sentinels resolved to
+        concrete values (backend class defaults, no model load) and a
+        random seed drawn for seed == -1."""
+        try:
+            ctx = _prepare_generation(body)
+        except _PrepareError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        entry = ctx["entry"]
+        info = ctx["info"]
+        family = ctx["family"]
+        bcls = backend_class_for_family(family)
+        # the Flux checkpoint class (guidance embedding present?) is a
+        # file fact: probe the tensor names instead of loading the model
+        supports_distilled = True
+        if family == "flux" and info is not None and getattr(info, "path", None):
+            from .backends.flux import flux_checkpoint_supports_distilled
+
+            try:
+                supports_distilled = flux_checkpoint_supports_distilled(
+                    info.path)
+            except Exception as e:
+                log.warning("save-params: could not probe %s for the "
+                            "guidance embedding (%s); assuming dev class",
+                            info.path, e)
+        # the EFFECTIVE flags (a schnell-class checkpoint demotes a
+        # distilled request, exactly like the backend does); None = the
+        # family does not record the flag (build_parameters omits it)
+        distilled = ((entry.distilled and supports_distilled)
+                     if family == "flux" else None)
+        turbo = entry.turbo if family == "krea2" else None
+        # concrete steps/cfg: user value -> model-config override
+        # (resolve_settings) -> the backend class built-in
+        d_steps, d_cfg = bcls.resolve_defaults(
+            bool(distilled), bool(turbo), supports_distilled)
+        steps = ctx["rsteps"] if ctx["rsteps"] is not None else d_steps
+        cfg = ctx["cfg"] if ctx["cfg"] is not None else d_cfg
+        sampler = ctx["sampler"] or bcls.default_sampler
+        scheduler = ctx["scheduler"] or bcls.default_scheduler
+        # a random UI seed (-1) gets a concrete seed, like a generation
+        seed = body.seed if body.seed != -1 else random.randrange(2 ** 31)
+        sag_section = ctx["sag_section"]
+        params = metadata.build_parameters(
+            # the RAW UI texts (styles are recorded separately, wildcards
+            # unresolved: there is no per-seed pick without a generation)
+            prompt=body.prompt,
+            negative_prompt=body.negative_prompt,
+            steps=steps,
+            sampler=sampler,
+            scheduler=scheduler,
+            cfg=cfg,
+            seed=seed,
+            # the requested size (width/height == -1 auto size only exists
+            # for the inpaint modes and resolves from the canvas mask at
+            # generation time: written verbatim here)
+            width=body.width,
+            height=body.height,
+            model_name=info.name if info is not None else entry.model_id,
+            # the mock registry has no checkpoint file (path None): the
+            # backend's own (empty) hash convention applies
+            model_hash=(_model_hash(info.path)
+                        if info is not None and getattr(info, "path", None)
+                        else ""),
+            model_config=entry.name,
+            model_family=family,
+            # A1111/Forge write the strength only for inpaint/img2img jobs
+            denoise=body.denoise if body.mode != "generate" else None,
+            rotation=body.rotation or None,
+            loras=ctx["loras"],
+            disabled_loras=ctx["disabled_loras"],
+            styles=ctx["meta_styles"],
+            # soft inpainting / SAG: same rules as /api/generate (the
+            # values come from the model configuration's section for the
+            # mode; soft only for the inpaint modes)
+            soft_inpainting=(
+                SoftInpainting(
+                    enabled=sag_section.soft,
+                    mask_blend_power=sag_section.soft_mask_blend_power,
+                    mask_blend_scale=sag_section.soft_mask_blend_scale,
+                    inpaint_detail_preservation=sag_section.soft_inpaint_detail_preservation,
+                    composite_mask_influence=sag_section.soft_composite_mask_influence,
+                    composite_difference_threshold=sag_section.soft_composite_difference_threshold,
+                    composite_difference_contrast=sag_section.soft_composite_difference_contrast,
+                )
+                if body.mode != "generate" else None
+            ),
+            sag=SelfAttentionGuidance(
+                enabled=ctx["sag_enabled"], scale=sag_section.sag_scale,
+                blur_sigma=sag_section.sag_blur_sigma,
+                threshold=sag_section.sag_threshold),
+            distilled=distilled,
+            turbo=turbo,
+            # the reference caption only exists after running the VLM, and
+            # the reference IMAGE cannot round-trip through the file
+            # anyway: both keys stay omitted (like a reference-less job)
+            reference_caption=None,
+            reference_sections=None,
+            activation_tags=ctx["applied_tags"] or None,
+            # outpaint source placement: recorded only for a non-centered
+            # outpaint snapshot (the queue's rule)
+            placement=(
+                tuple(body.placement)
+                if (body.mode == "inpaint_not_masked"
+                    and tuple(body.placement) != (0.5, 0.5))
+                else None
+            ),
+        )
+        try:
+            out = _write_params_json(params, body.prompt)
+        except Exception as e:
+            log.error("save-params: %s", e)
+            return JSONResponse(
+                {"error": f"could not write parameters: {e}"}, status_code=500)
         return {"ok": True, "path": out.name}
 
     @app.get("/api/output")

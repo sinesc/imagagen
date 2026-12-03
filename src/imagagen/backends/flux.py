@@ -39,7 +39,6 @@ backend's fp32-solver / low-precision-model split.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 from pathlib import Path
@@ -73,18 +72,9 @@ from . import (
     report_phase,
     shared_enc_cache,
 )
-
-
-def _model_hash(path: str) -> str:
-    """md5[:16] of the first 100 MB of the checkpoint (the PNG "Model hash")."""
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            if f.tell() >= 100 * 2**20:
-                break
-    return h.hexdigest()[:16]
-
+from . import (
+    model_hash as _model_hash,
+)
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +122,32 @@ _VAE_DECODE_MARGIN_GIB = 0.5
 SCHEDULERS = {}
 
 
+def flux_checkpoint_supports_distilled(path, kind: str | None = None) -> bool:
+    """True when the Flux checkpoint carries the guidance-embedding MLP
+    (dev class: distilled mode possible), False for schnell-class files.
+
+    Same key the backend checks after loading the full state dict
+    (``FluxBackend.__init__``), but decided from the tensor NAME list only:
+    safetensors header keys / GGUF tensor infos, no tensor data read. Used
+    by /api/save-params to record the effective defaults without loading
+    the checkpoint."""
+    kind = kind or sniff_flux_checkpoint(path)
+    if kind == "gguf":
+        import gguf
+
+        # fields="T": parse the tensor infos only (no metadata, no data)
+        reader = gguf.GGUFReader(str(path), fields="T")
+        names = [str(t.name) for t in reader.tensors]
+    else:
+        from safetensors import safe_open
+
+        with safe_open(str(path), framework="pt") as f:
+            names = [str(k) for k in f.keys()]
+    # nf4 all-in-one files carry the "model.diffusion_model." prefix (the
+    # loader strips it), so match the suffix, not the exact key
+    return any(n.endswith("guidance_in.in_layer.weight") for n in names)
+
+
 class FluxBackend(ModelBackend):
     can_park = True  # transformer, VAE and text encoders all move cleanly
     default_sampler = "Euler"
@@ -140,6 +156,23 @@ class FluxBackend(ModelBackend):
   # sigmas are computed internally, no registry
 
     is_flux = True
+
+    @classmethod
+    def resolve_defaults(
+        cls,
+        distilled: bool = False,
+        turbo: bool = False,
+        supports_distilled: bool = True,
+    ) -> tuple[int, float]:
+        # steps: schnell-class checkpoints (no guidance embedding, 4-step
+        # progressive distillation) default to BFL's 4 steps, the dev class
+        # to 20. cfg: the embedded guidance built-in (3.5) in distilled
+        # mode, the classic CFG built-in (1.0) otherwise (a distilled
+        # request on a schnell checkpoint is demoted, so it gets 1.0 too).
+        steps = DEFAULT_STEPS_SCHNELL if not supports_distilled else DEFAULT_STEPS
+        cfg = (DEFAULT_GUIDANCE if (distilled and supports_distilled)
+               else DEFAULT_CFG)
+        return steps, cfg
 
     def __init__(self, info, device, config=None) -> None:
         self.model_id = info.id
@@ -698,13 +731,17 @@ class FluxBackend(ModelBackend):
         # docstring. The guidance embedding is ALWAYS active on this
         # architecture; distilled maps the CFG value onto it (one pass),
         # classic CFG keeps it at 3.5 and adds an unconditional pass.
+        # The "model default" sentinel (request.cfg <= 0) resolves to the
+        # built-in for the effective mode (resolve_defaults).
         distilled = request.distilled and self.supports_distilled
+        d_steps, d_cfg = self.resolve_defaults(
+            distilled, supports_distilled=self.supports_distilled)
         if distilled:
-            guidance = request.cfg if request.cfg > 0 else DEFAULT_GUIDANCE
+            guidance = request.cfg if request.cfg > 0 else d_cfg
             cfg = None
         else:
             guidance = DEFAULT_GUIDANCE
-            cfg = request.cfg if request.cfg > 0 else DEFAULT_CFG
+            cfg = request.cfg if request.cfg > 0 else d_cfg
             if not request.distilled:
                 log.info("%s: classic CFG %.4g (embedded guidance %.4g)",
                          self.name, cfg, guidance)
@@ -751,10 +788,7 @@ class FluxBackend(ModelBackend):
         # the "model default" sentinel (request.steps <= 0) resolves to the
         # built-in for the checkpoint class (schnell class: 4 steps, the
         # BFL default for the 4-step distilled model; dev class: 20)
-        steps = request.steps if request.steps > 0 else (
-            DEFAULT_STEPS_SCHNELL if not self.supports_distilled
-            else DEFAULT_STEPS
-        )
+        steps = request.steps if request.steps > 0 else d_steps
         steps = max(1, steps)
 
         def _make_sigmas(n: int) -> torch.Tensor:
