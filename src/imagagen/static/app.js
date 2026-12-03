@@ -3174,10 +3174,10 @@ function connectWS() {
 // ---------------- events ----------------
 $("btn-generate").onclick = generate;
 $("btn-save").onclick = async (e) => {
-  // CTRL/CMD+click saves the generation parameters as a .json sidecar
-  // instead of the PNG (the Ctrl+S hotkey calls onclick() without an
-  // event, so it always saves the image).
-  const saveJson = Boolean(e && (e.ctrlKey || e.metaKey));
+  // SHIFT+click saves the generation parameters as a .json sidecar
+  // instead of the PNG (the hotkeys pass the flag explicitly: CTRL+S
+  // saves the image, CTRL+SHIFT+S the parameters).
+  const saveJson = Boolean(e && e.shiftKey);
   try {
     await forceSync(); // the server saves ITS copy
     const r = await api("/api/save", { prompt: $("prompt").value, save_json: saveJson });
@@ -3273,8 +3273,9 @@ document.addEventListener("keydown", (e) => {
 // D / S / C / M / P / Y / E switch tools (draw, smudge, clone, mask, crop,
 // copy, paste), N / K / R act on the mask, T opens the segment dialog, U
 // opens the upscale dialog, F
-// fits the image, CTRL+S saves,
-// CTRL+G generates and CTRL+Z / CTRL+Y undo / redo; ENTER applies a floating
+// fits the image, CTRL+S saves the image, CTRL+SHIFT+S saves the
+// generation parameters as .json, CTRL+G generates and CTRL+Z / CTRL+Y
+// undo / redo; ENTER applies a floating
 // selection and ESC aborts an in-flight rectangle or discards the selection
 // (all when not typing in a field; ESC on a focused field only clears that
 // focus -- see the ESC handler above);
@@ -3297,6 +3298,11 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && !e.shiftKey && (e.key === "s" || e.key === "S")) {
     e.preventDefault(); // keep the browser's save dialog from popping up
     $("btn-save").onclick();
+    return;
+  }
+  if (e.ctrlKey && e.shiftKey && (e.key === "s" || e.key === "S")) {
+    e.preventDefault(); // Chrome: "Save all as" dialog
+    $("btn-save").onclick({ shiftKey: true });
     return;
   }
   if (e.ctrlKey && !e.shiftKey && (e.key === "g" || e.key === "G")) {

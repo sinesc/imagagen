@@ -1,9 +1,10 @@
-# Plan: Ctrl+click save as .json + drop .json to import parameters
+# Plan: Shift+click save as .json + drop .json to import parameters
 
 Two small features:
 
-1. Holding CTRL while clicking the save button saves a `.json` text file
-   containing the image's generation parameters instead of the `.png` image.
+1. Holding SHIFT while clicking the save button saves a `.json` text file
+   containing the image's generation parameters instead of the `.png` image
+   (hotkeys: CTRL+S saves the PNG as before, CTRL+SHIFT+S the parameters).
 2. Dropping a `.json` file onto the prompt or negative-prompt field imports
    its parameters into the UI, exactly like dropping a PNG with metadata
    (without touching the canvas).
@@ -85,7 +86,7 @@ gets the same model-config matching / LoRA resolution as a dropped PNG.
 
 ```js
 $("btn-save").onclick = async (e) => {
-  const asJson = Boolean(e && (e.ctrlKey || e.metaKey));
+  const asJson = Boolean(e && e.shiftKey);
   try {
     await forceSync();
     const r = await api("/api/save", { prompt: $("prompt").value, save_json: asJson });
@@ -95,7 +96,8 @@ $("btn-save").onclick = async (e) => {
 ```
 
 The Ctrl+S hotkey calls `onclick()` with no event, so it keeps saving the
-PNG (no behavior change there).
+PNG; a new CTRL+SHIFT+S branch calls `onclick({ shiftKey: true })` (with
+`preventDefault()`, Chrome otherwise opens its "Save all as" dialog).
 
 ### 2. JSON drop on prompt fields
 
@@ -142,8 +144,9 @@ setStatus("Drop a PNG or JSON file");
     returned (config_id resolved for a known model, width/height echoed).
   - `POST /api/png-meta` with invalid JSON -> 400.
 - `tests/ui/` Playwright test (mock server):
-  - generate, `page.click("#btn-save", modifiers=[Control])` -> status line
-    matches `Saved .*\.json`; plain click still saves `.png`.
+  - generate, `page.click("#btn-save", modifiers=[Shift])` -> status line
+    matches `Saved .*\.json`; plain click still saves `.png`;
+    CTRL+S saves `.png`, CTRL+SHIFT+S saves `.json`.
   - drop a JSON file onto `#prompt` (DataTransfer with a JSON File) ->
     prompt/steps/seed values updated, status `Imported parameters from ...`.
 
@@ -151,5 +154,5 @@ setStatus("Drop a PNG or JSON file");
 
 - Run the new integration tests + the touched UI tests only (Playwright is
   slow).
-- Manual: generate, Ctrl+click save, check the `.json` output file; drop it
+- Manual: generate, Shift+click save, check the `.json` output file; drop it
   back onto the prompt field, check controls restore.

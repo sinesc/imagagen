@@ -174,7 +174,7 @@ def _generate(client, ws, prompt="Photo of a turtle", **kw):
 
 def test_save_json_sidecar(client, tmp_path):
     """save_json writes the generation parameters as a numbered .json file
-    instead of the PNG (CTRL+click on the save button)."""
+    instead of the PNG (SHIFT+click on the save button)."""
     import json
 
     with client.websocket_connect("/api/ws") as ws:

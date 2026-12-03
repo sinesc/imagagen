@@ -1,8 +1,8 @@
 """Browser tests for the JSON save/import round-trip.
 
-* CTRL+click on the save button writes the generation parameters as a
+* SHIFT+click on the save button writes the generation parameters as a
   numbered .json sidecar instead of the PNG (a plain click still saves
-  the image);
+  the image); CTRL+S saves the image, CTRL+SHIFT+S the parameters;
 * dropping such a .json onto the prompt field applies its parameters to
   the controls (like a PNG metadata import) without touching the canvas.
 """
@@ -46,12 +46,12 @@ def _drop_file(page, selector, content: str, name: str, mime: str):
     )
 
 
-def test_ctrl_click_save_writes_json_sidecar(page, server):
+def test_shift_click_save_writes_json_sidecar(page, server):
     base, root = server
     _open(page, base)
     _generate(page, "ui json save")
 
-    page.click("#btn-save", modifiers=["Control"])
+    page.click("#btn-save", modifiers=["Shift"])
     assert wait_until(
         lambda: (_status(page) or "").startswith("Saved 1-ui-json-save.json"))
     out = root / "output" / "1-ui-json-save.json"
@@ -68,6 +68,25 @@ def test_ctrl_click_save_writes_json_sidecar(page, server):
     assert wait_until(
         lambda: (_status(page) or "").startswith("Saved 2-ui-json-save.png"))
     assert (root / "output" / "2-ui-json-save.png").is_file()
+
+
+def test_save_hotkeys_png_and_json(page, server):
+    """CTRL+S saves the image, CTRL+SHIFT+S the parameters (the hotkeys
+    pass the flag explicitly, so they work regardless of focus)."""
+    base, root = server
+    _open(page, base)
+    _generate(page, "hotkey save")
+    page.locator("#canvas-holder").click()  # make sure no field has focus
+
+    page.keyboard.press("Control+s")
+    assert wait_until(
+        lambda: (_status(page) or "").startswith("Saved 1-hotkey-save.png"))
+    assert (root / "output" / "1-hotkey-save.png").is_file()
+
+    page.keyboard.press("Control+Shift+s")
+    assert wait_until(
+        lambda: (_status(page) or "").startswith("Saved 2-hotkey-save.json"))
+    assert (root / "output" / "2-hotkey-save.json").is_file()
 
 
 def test_drop_json_on_prompt_imports_parameters(page, server):

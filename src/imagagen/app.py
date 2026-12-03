@@ -1155,7 +1155,7 @@ def create_app(
         'parameters' chunk or standalone text chunks) plus the image
         dimensions, for drag&drop import in the UI."""
         data = await request.body()
-        # A dropped .json parameters file (Ctrl+click save output): parse it
+        # A dropped .json parameters file (the save-as-JSON output): parse it
         # directly instead of as an image; width/height come from the
         # metadata itself. Everything below (LoRA/style/config resolution)
         # is shared with the PNG path, so JSON imports get the same
@@ -1521,8 +1521,9 @@ def create_app(
     @app.post("/api/save")
     def save(body: SaveBody) -> dict:
         if body.save_json:
-            # Ctrl+click on the save button: write the generation parameters
-            # as a JSON sidecar instead of the image itself. Normalize
+            # SHIFT+click on the save button (or CTRL+SHIFT+S): write the
+            # generation parameters as a JSON sidecar instead of the image
+            # itself. Normalize
             # through parse_parameters so legacy A1111-text chunks (from
             # imported PNGs) come out in our JSON format.
             params = _origin_parameters()
