@@ -207,3 +207,51 @@ def test_upscale_cancel_aborts_running_upscale(page, server):
     # the manager is free again: a built-in upscale still works
     assert httpx.post(f"{base}/api/upscale", json={
         "upscaler": "Lanczos", "scale": 2.0}, timeout=30).status_code == 200
+
+
+def test_upscale_mode_radios_are_clickable_legends(page, server):
+    base, _ = server
+    _open(page, base)
+    _show(page, base)
+    _open_dialog(page)
+    # the mode radios double as the fieldset legends; scale mode is default
+    assert page.evaluate(
+        "!document.querySelector('fieldset.ups-mode-scale').disabled"
+        " && document.querySelector('fieldset.ups-mode-size').disabled")
+    # clicking the legend CAPTION (not just the radio dot) switches modes
+    page.click("fieldset.ups-mode-size legend label")
+    assert page.evaluate(
+        "document.querySelector('fieldset.ups-mode-scale').disabled"
+        " && !document.querySelector('fieldset.ups-mode-size').disabled"
+        " && document.querySelector('.ups-mode-size-radio').checked")
+    # ... and the other fieldset's inputs are inert with it (a disabled
+    # fieldset does not set input.disabled, but it does block interaction)
+    assert not page.locator(".ups-scale").is_enabled()
+    page.click("fieldset.ups-mode-scale legend label")
+    assert page.evaluate(
+        "!document.querySelector('fieldset.ups-mode-scale').disabled"
+        " && document.querySelector('fieldset.ups-mode-size').disabled")
+    assert page.locator(".ups-scale").is_enabled()
+    page.click("#dialog-cancel")
+
+
+def test_upscale_target_size_crops_to_exact_box(page, server):
+    base, _ = server
+    _open(page, base)
+    _show(page, base, 200, 150)  # 4:3 source
+    _open_dialog(page)
+    page.click("fieldset.ups-mode-size legend label")
+    set_input(page, ".ups-tw", 300)
+    set_input(page, ".ups-th", 200)  # 3:2 target -> overhang on top/bottom
+    # live preview: cover scale 1.5 (300/200) covers the width, so the
+    # 300x225 cover image loses 25 rows to the center crop
+    dims = page.evaluate(
+        "document.querySelector('.ups-size-dims').textContent")
+    assert dims.startswith("300\u00d7200")
+    assert "cover 1.50\u00d7" in dims and "crops 0\u00d725" in dims
+
+    page.click("#dialog-ok")
+    assert wait_until(lambda: any(
+        t.startswith("upscaled image 300\u00d7200")
+        for t in _thumb_titles(page)))
+    assert _canvas_size(base) == (300, 200)

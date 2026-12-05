@@ -14,6 +14,7 @@ from imagagen.upscalers import (
     UpscaleBusy,
     UpscaleError,
     UpscalerManager,
+    cover_size,
     limit_size_by_one_dimension,
     split_grid,
 )
@@ -43,6 +44,76 @@ def test_limit_size_by_one_dimension():
     assert limit_size_by_one_dimension(800, 600, 256) == (256, 192)
     assert limit_size_by_one_dimension(600, 800, 256) == (192, 256)
     assert limit_size_by_one_dimension(200, 100, 256) == (200, 100)
+
+
+def test_cover_size_touches_outside():
+    # landscape target from a square source: cover by width, crop height
+    assert cover_size(64, 64, 128, 96) == (128, 128, 2.0)
+    # portrait target: cover by height
+    assert cover_size(64, 64, 96, 128) == (128, 128, 2.0)
+    # exact aspect: no overhang
+    assert cover_size(64, 32, 256, 128) == (256, 128, 4.0)
+    # rounding is UP to a multiple of 8 and never below the target (the
+    # scale mode's //8*8 rule would leave less than the target to crop
+    assert cover_size(100, 100, 300, 200) == (304, 304, 3.0)
+    for w, h, tw, th in ((100, 100, 300, 200), (512, 288, 1000, 700),
+                         (33, 77, 512, 512)):
+        pw, ph, s = cover_size(w, h, tw, th)
+        assert pw >= tw and ph >= th and pw % 8 == 0 and ph % 8 == 0
+        assert s == max(tw / w, th / h)
+
+
+class _FakeDesc:
+    """Stands in for a spandrel ImageModelDescriptor (4x model)."""
+
+    scale = 4
+    device = "cpu"
+    dtype = None
+
+    def to(self, device):
+        return self
+
+    def cpu(self):
+        return self
+
+
+def _fake4x_manager() -> UpscalerManager:
+    m = UpscalerManager(Path("/nonexistent"), device=None)
+    m._load = lambda uid: _FakeDesc()
+    m._run_patch = lambda desc, img: img.resize(
+        (img.width * 4, img.height * 4), Image.NEAREST)
+    return m
+
+
+def test_target_size_is_exact_and_centered():
+    """Target-size mode: cover the box, then crop the overhang from the
+    center (the fake 4x model lands exactly on the cover size, so no
+    Lanczos fit blurs the coordinate encoding)."""
+    m = _fake4x_manager()
+    src = np.zeros((64, 64, 3), np.uint8)
+    src[:, :, 0] = np.arange(64)[:, None]  # row index in the red channel
+    out = m.run(src, "model.4x", 4.0, target=(256, 192))
+    assert out.shape == (192, 256, 3)
+    # cover size is 256x256, so 32 rows are cropped off top and bottom
+    assert np.array_equal(out[:, 0, 0],
+                          np.array([(32 + j) // 4 for j in range(192)]))
+
+
+def test_target_size_builtins_and_downscale():
+    m = UpscalerManager(Path("/nonexistent"), device=None)
+    src = np.zeros((128, 128, 3), np.uint8)
+    assert m.run(src, "Lanczos", 4.0, target=(64, 32)).shape == (32, 64, 3)
+    assert m.run(src, "Nearest", 4.0, target=(200, 130)).shape == (130, 200, 3)
+
+
+def test_target_size_hard_limit():
+    m = UpscalerManager(Path("/nonexistent"), device=None)
+    try:
+        m.run(np.zeros((16, 16, 3), np.uint8), "Lanczos", 4.0,
+              target=(20000, 16))
+        raise AssertionError("expected UpscaleError")
+    except UpscaleError as e:
+        assert "side limit" in str(e)
 
 
 def test_tiled_pass_reproduces_full_resize():

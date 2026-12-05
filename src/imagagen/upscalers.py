@@ -12,6 +12,10 @@ Semantics follow stable-diffusion-webui-forge:
 - ``limit_size_by_one_dimention`` (scripts/postprocessing_upscale.py) for
   the optional max-side-length clamp.
 
+The dialog also offers TARGET-SIZE mode (``cover_size`` + a center crop):
+the source is scaled until it covers the requested box ("touch outside")
+and the overhang is cropped, so the result is exactly the requested size.
+
 Models are .pth/.pt files under ``models/upscalers/`` loaded via spandrel
 (the same library Forge and ComfyUI use; architecture auto-detected:
 ESRGAN/RealESRGAN, SwinIR, ScuNET, DAT, HAT, ...). The two built-in
@@ -184,6 +188,29 @@ def limit_size_by_one_dimension(w: float, h: float,
     return int(w), int(h)
 
 
+def _center_crop(img: Image.Image,
+                 crop_to: tuple[int, int] | None) -> Image.Image:
+    """Center-crop to ``crop_to`` (w, h); a no-op when it is None (the
+    target-size mode's final step - the image is cover-sized, so the box
+    always fits inside)."""
+    if crop_to is None:
+        return img
+    cw, ch = crop_to
+    x0, y0 = (img.width - cw) // 2, (img.height - ch) // 2
+    return img.crop((x0, y0, x0 + cw, y0 + ch))
+
+
+def cover_size(w: int, h: int, tw: int, th: int) -> tuple[int, int, float]:
+    """(pass_w, pass_h, cover_scale) for a target-size upscale: the model
+    runs until the image COVERS tw x th ("touch outside"), the pass
+    destination is rounded UP to a multiple of 8 so the final center crop
+    always has enough pixels (the scale-mode //8*8 rule rounds DOWN and
+    could leave the image a few px short of the target)."""
+    s = max(tw / w, th / h)
+    return (max(tw, math.ceil(w * s / 8) * 8),
+            max(th, math.ceil(h * s / 8) * 8), s)
+
+
 class UpscalerManager:
     """Discovers, loads and runs the upscalers.
 
@@ -271,8 +298,15 @@ class UpscalerManager:
     # --- run ---
     def run(self, arr: np.ndarray, upscaler_id: str, scale: float,
             max_side: int = 0, tile: int = 192, tile_overlap: int = 8,
+            target: tuple[int, int] | None = None,
             progress: Callable[[int, int], None] | None = None) -> np.ndarray:
         """Upscale an RGB uint8 HxWx3 array; returns the result array.
+
+        ``target`` (width, height) selects TARGET-SIZE mode: the image is
+        scaled to COVER the box (touch outside) and the overhang is
+        center-cropped, so the result is exactly that size (``scale`` and
+        ``max_side`` do not apply there). Without it the forge scale rule
+        (``scale`` + optional ``max_side`` clamp) decides the size.
 
         ``progress(done, total)`` is called once per tile (and once for an
         untiled pass). Raises UpscaleError (unknown/broken upscaler, hard
@@ -287,8 +321,26 @@ class UpscalerManager:
         # tiny; pressing cancel again covers it)
         self._abort.clear()
         try:
-            return self._run(arr, upscaler_id, scale, max_side, tile,
-                             tile_overlap, progress)
+            h, w = arr.shape[:2]
+            if target is not None:
+                tw, th = target
+                if max(tw, th) > MAX_SIDE_HARD_LIMIT:
+                    raise UpscaleError(
+                        f"upscale target {tw}x{th} exceeds the "
+                        f"{MAX_SIDE_HARD_LIMIT} px side limit")
+                dest_w, dest_h, eff_scale = cover_size(w, h, tw, th)
+                crop_to: tuple[int, int] | None = (tw, th)
+            else:
+                dest_w, dest_h, eff_scale = self.dest_size(w, h, scale,
+                                                           max_side)
+                if max(dest_w, dest_h) > MAX_SIDE_HARD_LIMIT:
+                    raise UpscaleError(
+                        f"upscale output would be {dest_w}x{dest_h}, "
+                        f"exceeding the {MAX_SIDE_HARD_LIMIT} px side "
+                        f"limit; lower the scale or set a max side length")
+                crop_to = None
+            return self._run(arr, upscaler_id, dest_w, dest_h, eff_scale,
+                             crop_to, tile, tile_overlap, progress)
         finally:
             self._busy.release()
 
@@ -300,22 +352,16 @@ class UpscalerManager:
         self._abort.set()
         return self._busy.locked()
 
-    def _run(self, arr, upscaler_id, scale, max_side, tile, tile_overlap,
-             progress):
+    def _run(self, arr, upscaler_id, dest_w, dest_h, eff_scale, crop_to,
+             tile, tile_overlap, progress):
         h, w = arr.shape[:2]
-        dest_w, dest_h, eff_scale = self.dest_size(w, h, scale, max_side)
-        if max(dest_w, dest_h) > MAX_SIDE_HARD_LIMIT:
-            raise UpscaleError(
-                f"upscale output would be {dest_w}x{dest_h}, exceeding the "
-                f"{MAX_SIDE_HARD_LIMIT} px side limit; lower the scale or "
-                f"set a max side length")
         img = Image.fromarray(arr)
 
         if upscaler_id in BUILTIN_UPSCALERS:
             resample = LANCZOS if upscaler_id == "Lanczos" else NEAREST
             if (img.width, img.height) != (dest_w, dest_h):
                 img = img.resize((dest_w, dest_h), resample=resample)
-            return np.asarray(img)
+            return np.asarray(_center_crop(img, crop_to))
 
         desc = self._load(upscaler_id)
 
@@ -348,7 +394,7 @@ class UpscalerManager:
 
         if img.size != (dest_w, dest_h):
             img = img.resize((dest_w, dest_h), resample=LANCZOS)
-        return np.asarray(img.convert("RGB"))
+        return np.asarray(_center_crop(img.convert("RGB"), crop_to))
 
     def _tile_count(self, w: int, h: int, tile: int,
                     tile_overlap: int) -> int:

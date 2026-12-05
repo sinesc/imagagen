@@ -238,3 +238,50 @@ def test_upscale_abort_mid_run(tmp_path, monkeypatch):
         # ...and the busy lock was released: a fresh upscale still works
         assert c.post("/api/upscale", json={"upscaler": "Lanczos",
                                             "scale": 2.0}).status_code == 200
+
+
+def test_upscale_target_size_mode(tmp_path):
+    """mode="size": scale to COVER the box, center-crop the overhang - the
+    result is exactly the requested size and the mask follows the image's
+    mapping (it is cropped, not stretched)."""
+    with _client(tmp_path) as c:
+        _set_canvas(c, _png_bytes(w=200, h=150))
+        mask = np.zeros((150, 200), np.uint8)
+        mask[0:5, 0:10] = 255  # top-left strip: the center crop removes it
+        _sync_mask(c, mask)
+
+        r = c.post("/api/upscale", json={
+            "upscaler": "Lanczos", "mode": "size",
+            "target_width": 300, "target_height": 200})
+        assert r.status_code == 200
+        body = r.json()
+        assert (body["width"], body["height"]) == (300, 200)
+        eid = body["upscale_image_id"]
+        img = Image.open(io.BytesIO(
+            c.get("/api/canvas/image.png", params={"id": eid}).content))
+        assert img.size == (300, 200)
+
+        # cover scale 1.5 -> 300x225, then 12 rows off top and bottom; the
+        # source's top strip (rows 0..5 -> 0..7) is cropped away entirely
+        m = np.asarray(Image.open(io.BytesIO(
+            c.get("/api/mask.png").content)).convert("L"))
+        assert m.shape == (200, 300)
+        assert m[:6, :20].max() < 8
+
+
+def test_upscale_target_size_rejects_bad_requests(tmp_path):
+    with _client(tmp_path) as c:
+        _set_canvas(c)
+        r = c.post("/api/upscale", json={"upscaler": "Lanczos",
+                                         "mode": "size"})
+        assert r.status_code == 400
+        assert "target width and height" in r.json()["error"]
+        r = c.post("/api/upscale", json={"upscaler": "Lanczos",
+                                         "mode": "sideways"})
+        assert r.status_code == 400
+        assert "mode" in r.json()["error"]
+        assert c.post("/api/upscale", json={
+            "upscaler": "Lanczos", "mode": "size",
+            "target_width": 20000, "target_height": 100}).status_code == 422
+        # nothing was imported
+        assert c.get("/api/queue").json()["current"] == "upload:0"

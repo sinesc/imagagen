@@ -9,8 +9,10 @@ VRAM and checks forge's sizing rule, timings and peak VRAM:
 - SwinIR_4x 256 -> 1024 untiled (spandrel reports tiling DISCOURAGED);
 - ScuNET (1x restoration model): exactly ONE model pass + Lanczos fit.
 
-Writes /tmp/smoke_upscale_in.png (the 512 source) and
-/tmp/smoke_upscale_x4.png (the tiled x4 result) for visual evaluation.
+Writes /tmp/smoke_upscale_in.png (the 512 source),
+/tmp/smoke_upscale_x4.png (the tiled x4 result) and
+/tmp/smoke_upscale_target.png (target-size mode: 512 -> 1024x768 cover +
+center crop) for visual evaluation.
 """
 
 import sys
@@ -95,6 +97,17 @@ def main() -> None:
     o1 = m.run(small, "RealESRGAN/RealESRGAN_x4plus", 1.0, tile=0)
     assert o1.shape[:2] == (64, 64)
     print("scale 1: one pass + exact 64x64 refit ok")
+
+    # target-size mode: cover the 1024x768 box (scale 2 -> 1024x1024) and
+    # center-crop 128 rows off top/bottom; eyeball the PNG for a clean
+    # center crop (no black border, no stretch)
+    tgt, s5, p5 = gpu_peak(lambda: m.run(
+        src, "RealESRGAN/RealESRGAN_x4plus", 4.0, tile=192, tile_overlap=8,
+        target=(1024, 768)))
+    print(f"realesrgan x4 target 512->1024x768: shape={tgt.shape} "
+          f"{s5:.2f}s peak={p5:.2f}GiB")
+    assert tgt.shape[:2] == (768, 1024)
+    Image.fromarray(tgt).save("/tmp/smoke_upscale_target.png")
 
     # SwinIR (spandrel tiling DISCOURAGED): untiled 256 -> 1024
     swin, s3, p3 = gpu_peak(lambda: m.run(

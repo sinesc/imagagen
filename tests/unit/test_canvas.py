@@ -484,3 +484,25 @@ def test_import_retains_post_idat_metadata():
     c.import_image(png)
     info = c.png_info()
     assert info.get("parameters") == "prompt: a thing"
+
+
+def test_cover_crop_mask():
+    """The mask mapping a target-size upscale applies: scale to COVER the
+    box, then center-crop (transform_mask fits inside, which would stretch
+    a differently-shaped mask instead of cropping it)."""
+    from imagagen.canvas import cover_crop_mask
+
+    m = np.zeros((64, 64), np.uint8)
+    m[16:48, 16:48] = 255  # centered 32x32 block
+    assert np.array_equal(cover_crop_mask(m, 64, 64), m)
+    assert cover_crop_mask(np.full((64, 64), 255, np.uint8), 128, 96).min() \
+        == 255
+
+    out = cover_crop_mask(m, 128, 96)
+    assert out.shape == (96, 128)
+    # cover scale 2 -> 128x128, then 16 rows cropped top and bottom: the
+    # block lands at rows 16..80, cols 32..96
+    assert out[48, 64] == 255
+    assert out[0, 0] == 0 and out[95, 127] == 0
+    assert np.argwhere(out > 127).min(axis=0).tolist() == [16, 32]
+    assert np.argwhere(out > 127).max(axis=0).tolist() == [79, 95]

@@ -30,7 +30,7 @@ from .backends import (
 from .backends import (
     model_hash as _model_hash,
 )
-from .canvas import Canvas, _decode_mask, _decode_png, transform_mask
+from .canvas import Canvas, _decode_mask, _decode_png, cover_crop_mask, transform_mask
 from .config import Config, ensure_dirs, load_config
 from .generation import INPAINT_PADDING, GenerationError, with_inpaint
 from .lora_settings import (
@@ -65,7 +65,13 @@ from .segmentation import CONFIDENCE_THRESHOLD, MAX_FEATHER, SegmentationError, 
 from .soft_inpaint import SoftInpainting
 from .styles import Style, StyleStore, apply_styles, strip_prompt_comments
 from .uistate import UiState, UiStateStore
-from .upscalers import UpscaleAborted, UpscaleBusy, UpscaleError, UpscalerManager
+from .upscalers import (
+    MAX_SIDE_HARD_LIMIT,
+    UpscaleAborted,
+    UpscaleBusy,
+    UpscaleError,
+    UpscalerManager,
+)
 
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -332,6 +338,11 @@ class UpscaleBody(BaseModel):
     # "Lanczos"/"Nearest" (built-in PIL resizes) or an upscaler id from
     # GET /api/upscalers (a .pth/.pt under models/upscalers/)
     upscaler: str
+    # "scale": forge scale rule (scale + max_side_length); "size": scale to
+    # COVER target_width x target_height and center-crop the overhang
+    mode: str = "scale"
+    target_width: int = Field(default=0, ge=0, le=MAX_SIDE_HARD_LIMIT)
+    target_height: int = Field(default=0, ge=0, le=MAX_SIDE_HARD_LIMIT)
     scale: float = Field(default=4.0, ge=1.0, le=8.0)
     # 0 = no limit; when an output side would exceed it the output is
     # shrunk to fit (forge's limit_size_by_one_dimention)
@@ -1388,17 +1399,35 @@ def create_app(
     def canvas_upscale(body: UpscaleBody) -> dict:
         """Upscale the displayed image into a NEW canvas entity (crop-style:
         the pre-upscale image stays pinned as a restorable thumbnail, the
-        result becomes current). Runs synchronously (this threadpool
-        handler blocks until done) while holding the primary GPU's lock,
-        so it serializes against generation; WS phase/progress events
-        (job-less, like the segmentation endpoint's) drive the UI bar."""
+        result becomes current). ``mode`` selects the sizing: "scale" runs
+        the forge scale rule, "size" scales to COVER the requested box and
+        center-crops the overhang (exact output size). Runs synchronously
+        (this threadpool handler blocks until done) while holding the
+        primary GPU's lock, so it serializes against generation; WS
+        phase/progress events (job-less, like the segmentation endpoint's)
+        drive the UI bar."""
         if not canvas.has_image():
             return JSONResponse({"error": "canvas is empty"}, status_code=400)
+        if body.mode not in ("scale", "size"):
+            return JSONResponse({"error": "mode must be 'scale' or 'size'"},
+                                status_code=400)
+        size_mode = body.mode == "size"
+        if size_mode and (body.target_width < 1 or body.target_height < 1):
+            return JSONResponse(
+                {"error": "target width and height must be > 0"},
+                status_code=400)
         src_arr = canvas.image
         assert src_arr is not None
         h, w = src_arr.shape[:2]
-        dw, dh, _ = upscalers.dest_size(w, h, body.scale,
-                                        body.max_side_length)
+        if size_mode:
+            # the target IS the output size (cover + center crop)
+            target: tuple[int, int] | None = (body.target_width,
+                                              body.target_height)
+            dw, dh = target
+        else:
+            target = None
+            dw, dh, _ = upscalers.dest_size(w, h, body.scale,
+                                            body.max_side_length)
 
         def progress(done: int, total: int) -> None:
             hub.emit({"type": "progress",
@@ -1416,8 +1445,9 @@ def create_app(
         try:
             out = upscalers.run(
                 src_arr, body.upscaler, body.scale,
-                max_side=body.max_side_length, tile=body.tile,
-                tile_overlap=body.tile_overlap, progress=progress)
+                max_side=0 if size_mode else body.max_side_length,
+                tile=body.tile, tile_overlap=body.tile_overlap,
+                target=target, progress=progress)
         except UpscaleAborted:
             # cancelled via /api/upscale/abort (the frontend's Cancel)
             return JSONResponse({"error": "aborted"}, status_code=409)
@@ -1446,7 +1476,11 @@ def create_app(
         buf = BytesIO()
         Image.fromarray(out).save(buf, format="PNG", pnginfo=pnginfo)
         new_h, new_w = out.shape[:2]
-        mask = transform_mask(canvas.mask, new_w, new_h)
+        if size_mode:
+            # the mask follows the image's cover + center-crop mapping
+            mask = cover_crop_mask(canvas.mask, new_w, new_h)
+        else:
+            mask = transform_mask(canvas.mask, new_w, new_h)
         try:
             prev_id, eid = canvas.import_upscaled(buf.getvalue(), src_info,
                                                   mask)

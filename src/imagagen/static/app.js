@@ -27,10 +27,11 @@ const state = {
   segThreshold: 0.25, // confidence cut (0..1) of the segmenter dialog
   segFeather: 0, // mask edge feather radius (canvas px) of that dialog
   // last-used Upscale dialog settings (session-only; not ui-state):
-  // upscaler id, scale factor, max side length (0 = no limit) and the
-  // model tile size/overlap (see imagagen/upscalers.py for the semantics)
+  // upscaler id, scale factor, max side length (0 = no limit), the model
+  // tile size/overlap (see imagagen/upscalers.py for the semantics) and
+  // the sizing mode ("scale" | "size" + its target width/height)
   upscale: { upscaler: "Lanczos", scale: 4, maxSide: 0, tile: 192,
-             tileOverlap: 8 },
+             tileOverlap: 8, mode: "scale", targetW: 0, targetH: 0 },
   // the preset currently matching the form: {name, keys} where keys are its
   // enabled control keys. While set, the preset stays selected; a user edit of
   // any covered field clears it (clearActivePreset).
@@ -1171,6 +1172,16 @@ async function openUpscaleDialog() {
     title: "if an output side would end up larger than this, the output is shrunk to fit (0 = no limit)" });
   maxSide.value = String(u.maxSide);
   const dimsOut = el("b", { class: "ups-dims" }, "");
+  // target-size mode: the image is scaled to COVER this box (touch
+  // outside) and the overhang is cropped from the center, so the result is
+  // exactly Width x Height (see upscalers.cover_size)
+  const tgtW = el("input", { class: "ups-tw", type: "number",
+    min: "8", max: "16384", step: "1",
+    title: "target width: the image is scaled up to cover the target box, the overhang is cropped from the center" });
+  const tgtH = el("input", { class: "ups-th", type: "number",
+    min: "8", max: "16384", step: "1",
+    title: "target height: the image is scaled up to cover the target box, the overhang is cropped from the center" });
+  const sizeDimsOut = el("b", { class: "ups-size-dims" }, "");
   const tile = el("input", { class: "ups-tile", type: "number",
     min: "0", max: "512", step: "16",
     title: "model tile size in source-image px (0 = untiled; lower it if the GPU runs out of memory)" });
@@ -1205,34 +1216,104 @@ async function openUpscaleDialog() {
   maxSide.addEventListener("input", updateDims);
   updateDims();
 
-  const body = el("div", { class: "ups-dialog" },
-    el("label", {}, "Upscaler", comboRoot),
+  // a target that was never filled in (first open) starts at the scale
+  // mode's current output size, so switching modes keeps the size
+  if (!u.targetW || !u.targetH) {
+    const [dw, dh] = view.has
+      ? upscalePreviewDims(view.w, view.h, u.scale, u.maxSide) : [0, 0];
+    u.targetW = dw; u.targetH = dh;
+  }
+  tgtW.value = String(u.targetW);
+  tgtH.value = String(u.targetH);
+
+  const updateSizeDims = () => {
+    if (!view.has) { sizeDimsOut.textContent = ""; return; }
+    const tw = parseInt(tgtW.value || "0", 10);
+    const th = parseInt(tgtH.value || "0", 10);
+    if (!(tw > 0) || !(th > 0)) { sizeDimsOut.textContent = ""; return; }
+    // mirrors upscalers.cover_size: cover the box, then crop the overhang
+    const s = Math.max(tw / view.w, th / view.h);
+    const cw = Math.max(tw, Math.ceil(view.w * s));
+    const ch = Math.max(th, Math.ceil(view.h * s));
+    const crop = cw > tw || ch > th
+      ? ` \u00b7 crops ${cw - tw}\u00d7${ch - th}` : "";
+    sizeDimsOut.textContent = `${tw}\u00d7${th} \u00b7 `
+      + `${s < 1 ? "shrink" : "cover"} ${s.toFixed(2)}\u00d7${crop}`;
+  };
+  tgtW.addEventListener("input", updateSizeDims);
+  tgtH.addEventListener("input", updateSizeDims);
+  updateSizeDims();
+
+  // the mode radios double as the fieldset legends (a <label> inside the
+  // <legend> makes the whole caption clickable); the inactive fieldset is
+  // disabled, which greys it out AND blocks its inputs
+  const modeScale = el("input", { class: "ups-mode-scale-radio", type: "radio",
+    name: "ups-mode", value: "scale" });
+  const modeSize = el("input", { class: "ups-mode-size-radio", type: "radio",
+    name: "ups-mode", value: "size" });
+  modeSize.checked = u.mode === "size";
+  modeScale.checked = !modeSize.checked;
+  const fsScale = el("fieldset", { class: "ups-mode ups-mode-scale" },
+    el("legend", {}, el("label", {}, modeScale, "Scaling factor")),
     el("div", { class: "soft-opt" },
       el("div", { class: "soft-opt-head" }, el("span", {}, "Scale by"), scaleVal),
       scale),
     el("div", { class: "ups-row" },
       el("label", {}, "Max side length", maxSide),
-      el("label", {}, "Output size", dimsOut)),
+      el("label", {}, "Output size", dimsOut)));
+  const fsSize = el("fieldset", { class: "ups-mode ups-mode-size" },
+    el("legend", {}, el("label", {}, modeSize, "Target size")),
+    el("div", { class: "ups-row" },
+      el("label", {}, "Width", tgtW),
+      el("label", {}, "Height", tgtH)),
+    el("div", { class: "ups-row" },
+      el("label", {}, "Output size", sizeDimsOut)));
+  const applyMode = () => {
+    const size = modeSize.checked;
+    fsScale.disabled = size;
+    fsSize.disabled = !size;
+    updateDims();
+    updateSizeDims();
+  };
+  modeScale.addEventListener("change", applyMode);
+  modeSize.addEventListener("change", applyMode);
+
+  const body = el("div", { class: "ups-dialog" },
+    el("label", {}, "Upscaler", comboRoot),
+    fsScale,
+    fsSize,
     el("div", { class: "ups-row" },
       el("label", {}, "Tile size (px)", tile),
       el("label", {}, "Overlap (px)", overlap)),
   );
+  applyMode();
 
   let upsRunning = false;   // an /api/upscale request is in flight
   let upsAborting = false;  // cancel was pressed, waiting for the settle
   openDialog("Upscale", body, async () => {
     if (upsRunning) return false;
     const upscaler = comboRoot.value;
+    const sizeMode = modeSize.checked;
     const s = parseFloat(scale.value);
     const ms = parseInt(maxSide.value || "0", 10);
+    const tw = parseInt(tgtW.value || "0", 10);
+    const th = parseInt(tgtH.value || "0", 10);
     const tl = parseInt(tile.value || "0", 10);
     const ov = parseInt(overlap.value || "0", 10);
     if (!upscaler) { dialogError("pick an upscaler"); return false; }
-    if (!Number.isFinite(s) || s < 1 || s > 8) {
-      dialogError("scale must be between 1 and 8"); return false;
-    }
-    if (!Number.isFinite(ms) || ms < 0) {
-      dialogError("max side length must be 0 or more"); return false;
+    if (sizeMode) {
+      if (!Number.isFinite(tw) || tw < 8 || tw > 16384 ||
+          !Number.isFinite(th) || th < 8 || th > 16384) {
+        dialogError("target width/height must be between 8 and 16384");
+        return false;
+      }
+    } else {
+      if (!Number.isFinite(s) || s < 1 || s > 8) {
+        dialogError("scale must be between 1 and 8"); return false;
+      }
+      if (!Number.isFinite(ms) || ms < 0) {
+        dialogError("max side length must be 0 or more"); return false;
+      }
     }
     if (!Number.isFinite(tl) || tl < 0 || tl > 512) {
       dialogError("tile size must be between 0 and 512"); return false;
@@ -1246,10 +1327,13 @@ async function openUpscaleDialog() {
     try {
       await forceSync(); // the server upscales ITS copy of the canvas
       const r = await api("/api/upscale", {
-        upscaler, scale: s, max_side_length: ms, tile: tl, tile_overlap: ov,
+        upscaler, mode: sizeMode ? "size" : "scale", scale: s,
+        max_side_length: ms, tile: tl, tile_overlap: ov,
+        target_width: tw, target_height: th,
       });
       u.upscaler = upscaler; u.scale = s; u.maxSide = ms;
       u.tile = tl; u.tileOverlap = ov;
+      u.mode = sizeMode ? "size" : "scale"; u.targetW = tw; u.targetH = th;
       addUpscaleThumbs(r);
       await viewRefresh();
       setStatus(`Upscaled to ${r.width}\u00d7${r.height} (${upscaler})`);

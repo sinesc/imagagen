@@ -774,6 +774,27 @@ button.danger:hover { background: #a33; }
   color: #eee; font-size: 0.85rem; padding-bottom: 0.35rem;
 }
 #dialog-body .ups-upscaler { width: 100%; }
+/* upscale dialog sizing modes: the radios double as the fieldset legends,
+   so the legend label is a row (the generic #dialog-body label stacks) and
+   the radio keeps its native size (#dialog-body input is 1.75rem tall) */
+#dialog-body fieldset.ups-mode {
+  display: flex; flex-direction: column; gap: 0.55rem;
+  /* UA fieldset margins would make the box narrower than the rows above */
+  margin: 0; padding: 0.15rem 0.6rem 0.6rem;
+  border: 1px solid #3a3a3a; border-radius: 5px;
+}
+#dialog-body fieldset.ups-mode legend {
+  font-size: 0.78rem; color: #9cf; padding: 0 0.3rem;
+}
+#dialog-body fieldset.ups-mode legend label {
+  flex-direction: row; align-items: center; gap: 0.35rem;
+  cursor: pointer; color: inherit;
+}
+#dialog-body fieldset.ups-mode legend input[type="radio"] {
+  width: auto; height: auto; padding: 0; margin: 0;
+}
+/* the inactive mode's fieldset is disabled (its inputs are inert too) */
+#dialog-body fieldset.ups-mode:disabled { opacity: 0.5; }
 
 /* model configuration dialog: name/model labels + per-mode fieldsets */
 .cfg-dialog {

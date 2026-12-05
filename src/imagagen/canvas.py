@@ -19,6 +19,7 @@ entity without a source (empty canvas) starts with a fresh empty mask.
 
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -81,6 +82,21 @@ def transform_mask(mask: np.ndarray, W: int, H: int) -> np.ndarray:
         return mask.copy()
     sw, sh, ox, oy = fit_ar(w, h, W, H)
     return resize_shift_mask(mask, sw, sh, ox, oy, W, H)
+
+
+def cover_crop_mask(mask: np.ndarray, W: int, H: int) -> np.ndarray:
+    """mask (any size) -> (H, W) uint8: scale so it COVERS (W,H), then
+    center-crop the overhang -- the mapping a target-size upscale applies
+    to the image (``transform_mask`` fits inside, which would stretch a
+    differently-shaped mask instead of cropping it)."""
+    h, w = mask.shape[:2]
+    if (w, h) == (W, H):
+        return mask.copy()
+    s = max(W / w, H / h)
+    sw, sh = max(W, math.ceil(w * s)), max(H, math.ceil(h * s))
+    m = Image.fromarray(mask, mode="L").resize((sw, sh), Image.LANCZOS)
+    x0, y0 = (sw - W) // 2, (sh - H) // 2
+    return np.asarray(m)[y0:y0 + H, x0:x0 + W].copy()
 
 
 # -------------------------------------------------------------------- entity --
