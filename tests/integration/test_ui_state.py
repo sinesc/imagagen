@@ -165,6 +165,63 @@ def test_tools_state_validated(tmp_path):
         assert c.get("/api/ui-state").json()["state"]["tools"]["current"] == "brush"
 
 
+def test_upscale_settings_round_trip(tmp_path):
+    with _client(tmp_path) as c:
+        r = c.post("/api/ui-state", json={
+            "upscale": {"upscaler": "4x-UltraSharp", "mode": "size",
+                        "scale": 2.5, "max_side_length": 2048, "tile": 128,
+                        "tile_overlap": 16, "target_width": 1536,
+                        "target_height": 1024},
+        })
+        assert r.status_code == 200
+        state = c.get("/api/ui-state").json()["state"]
+    assert state["upscale"] == {
+        "upscaler": "4x-UltraSharp", "mode": "size", "scale": 2.5,
+        "max_side_length": 2048, "tile": 128, "tile_overlap": 16,
+        "target_width": 1536, "target_height": 1024,
+    }
+    # a restarted server serves the saved dialog settings again
+    with _client(tmp_path) as c:
+        state = c.get("/api/ui-state").json()["state"]
+    assert state["upscale"]["upscaler"] == "4x-UltraSharp"
+    assert state["upscale"]["mode"] == "size"
+
+
+def test_upscale_settings_defaults(tmp_path):
+    with _client(tmp_path) as c:
+        state = c.get("/api/ui-state").json()["state"]
+    # defaults match the dialog's initial state / UpscaleBody in app.py
+    assert state["upscale"] == {
+        "upscaler": "Lanczos", "mode": "scale", "scale": 4.0,
+        "max_side_length": 0, "tile": 192, "tile_overlap": 8,
+        "target_width": 0, "target_height": 0,
+    }
+
+
+def test_upscale_settings_validated(tmp_path):
+    with _client(tmp_path) as c:
+        # same limits as the dialog's own checks and UpscaleBody
+        assert c.post("/api/ui-state", json={
+            "upscale": {"mode": "bogus"}}).status_code == 422
+        assert c.post("/api/ui-state", json={
+            "upscale": {"scale": 0.5}}).status_code == 422
+        assert c.post("/api/ui-state", json={
+            "upscale": {"scale": 9}}).status_code == 422
+        assert c.post("/api/ui-state", json={
+            "upscale": {"tile": 1024}}).status_code == 422
+        assert c.post("/api/ui-state", json={
+            "upscale": {"tile_overlap": 49}}).status_code == 422
+        assert c.post("/api/ui-state", json={
+            "upscale": {"target_width": 99999}}).status_code == 422
+        # valid partial state keeps the other fields' defaults
+        assert c.post("/api/ui-state", json={
+            "upscale": {"upscaler": "Nearest", "tile": 0}}).status_code == 200
+        state = c.get("/api/ui-state").json()["state"]
+    assert state["upscale"]["upscaler"] == "Nearest"
+    assert state["upscale"]["tile"] == 0
+    assert state["upscale"]["scale"] == 4.0
+
+
 def test_unknown_keys_ignored(tmp_path):
     (us(tmp_path)).write_text(json.dumps({
         "prompt": "ok", "bogus-key": 42,

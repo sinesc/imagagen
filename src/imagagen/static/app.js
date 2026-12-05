@@ -26,8 +26,9 @@ const state = {
   segClasses: [], // last-used person-mask class selection ([] = default)
   segThreshold: 0.25, // confidence cut (0..1) of the segmenter dialog
   segFeather: 0, // mask edge feather radius (canvas px) of that dialog
-  // last-used Upscale dialog settings (session-only; not ui-state):
-  // upscaler id, scale factor, max side length (0 = no limit), the model
+  // last-used Upscale dialog settings (persisted in ui-state; the dialog
+  // reads them on open, a successful upscale writes them back): upscaler
+  // id, scale factor, max side length (0 = no limit), the model
   // tile size/overlap (see imagagen/upscalers.py for the semantics) and
   // the sizing mode ("scale" | "size" + its target width/height)
   upscale: { upscaler: "Lanczos", scale: 4, maxSide: 0, tile: 192,
@@ -1334,6 +1335,7 @@ async function openUpscaleDialog() {
       u.upscaler = upscaler; u.scale = s; u.maxSide = ms;
       u.tile = tl; u.tileOverlap = ov;
       u.mode = sizeMode ? "size" : "scale"; u.targetW = tw; u.targetH = th;
+      scheduleSaveUiState(0);
       addUpscaleThumbs(r);
       await viewRefresh();
       setStatus(`Upscaled to ${r.width}\u00d7${r.height} (${upscaler})`);
@@ -3075,6 +3077,15 @@ function readUiState() {
       ? state.referenceSections : null,
     // canvas tools: current tool + per-tool remembered settings
     tools: { current: Tools.current, ...Tools.state },
+    // last-used Upscale dialog settings (snake_case keys match the
+    // server's UpscaleSettings model / the /api/upscale body)
+    upscale: {
+      upscaler: state.upscale.upscaler, mode: state.upscale.mode,
+      scale: state.upscale.scale, max_side_length: state.upscale.maxSide,
+      tile: state.upscale.tile, tile_overlap: state.upscale.tileOverlap,
+      target_width: state.upscale.targetW,
+      target_height: state.upscale.targetH,
+    },
     // sidebar (control panel) width set by dragging its right border
     sidebar_width: Math.round($("controls").getBoundingClientRect().width),
   };
@@ -3152,6 +3163,20 @@ function applyUiState(st) {
     }
     if (TOOLS.includes(st.tools.current)) Tools.current = st.tools.current;
     syncToolbar();
+  }
+  // Upscale dialog: the server already validated the values (limits match
+  // the dialog's own checks); the upscaler id is re-checked against
+  // /api/upscalers when the dialog opens, like the state default
+  if (st.upscale && typeof st.upscale === "object") {
+    const su = state.upscale, us = st.upscale;
+    if (typeof us.upscaler === "string") su.upscaler = us.upscaler;
+    if (us.mode === "scale" || us.mode === "size") su.mode = us.mode;
+    if (Number.isFinite(us.scale)) su.scale = us.scale;
+    if (Number.isInteger(us.max_side_length)) su.maxSide = us.max_side_length;
+    if (Number.isInteger(us.tile)) su.tile = us.tile;
+    if (Number.isInteger(us.tile_overlap)) su.tileOverlap = us.tile_overlap;
+    if (Number.isInteger(us.target_width)) su.targetW = us.target_width;
+    if (Number.isInteger(us.target_height)) su.targetH = us.target_height;
   }
 }
 

@@ -20,6 +20,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .upscalers import MAX_SIDE_HARD_LIMIT
+
 # Canvas tools, same list as the TOOLS array in tools.js
 TOOL_NAMES = ("brush", "mask", "clone", "smudge", "crop", "copy", "paste")
 
@@ -83,6 +85,32 @@ class ToolState(BaseModel):
     def _current_tool(cls, v: str) -> str:
         if v not in TOOL_NAMES:
             raise ValueError(f"unknown tool {v!r}")
+        return v
+
+
+class UpscaleSettings(BaseModel):
+    """Last-used Upscale dialog settings.
+
+    Same defaults and limits as ``UpscaleBody`` in app.py (which mirrors
+    the dialog's own validation): forge scale rule (``scale`` + optional
+    ``max_side_length`` clamp) or "size" mode (cover target_width x
+    target_height, then center-crop).
+    """
+
+    upscaler: str = "Lanczos"
+    mode: str = "scale"  # "scale" | "size"
+    scale: float = Field(default=4.0, ge=1.0, le=8.0)
+    max_side_length: int = Field(default=0, ge=0)  # 0 = no limit
+    tile: int = Field(default=192, ge=0, le=512)  # 0 = no tiling
+    tile_overlap: int = Field(default=8, ge=0, le=48)
+    target_width: int = Field(default=0, ge=0, le=MAX_SIDE_HARD_LIMIT)
+    target_height: int = Field(default=0, ge=0, le=MAX_SIDE_HARD_LIMIT)
+
+    @field_validator("mode")
+    @classmethod
+    def _mode_name(cls, v: str) -> str:
+        if v not in ("scale", "size"):
+            raise ValueError("upscale mode must be 'scale' or 'size'")
         return v
 
 
@@ -177,6 +205,9 @@ class UiState(BaseModel):
     # toolbar used to keep these in localStorage; they now ride in the
     # ui-state so a fresh browser on the same server restores them)
     tools: ToolState = Field(default_factory=ToolState)
+    # last-used Upscale dialog settings (the dialog reads them on open and
+    # writes them back after a successful upscale, like the seg dialog)
+    upscale: UpscaleSettings = Field(default_factory=UpscaleSettings)
 
     # The generation mode and the selected preset are deliberately NOT
     # persisted: the UI always starts in "generate" mode (there is nothing

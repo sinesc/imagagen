@@ -255,3 +255,24 @@ def test_upscale_target_size_crops_to_exact_box(page, server):
         t.startswith("upscaled image 300\u00d7200")
         for t in _thumb_titles(page)))
     assert _canvas_size(base) == (300, 200)
+
+
+def test_upscale_settings_persist_across_reload(page, server):
+    base, _ = server
+    _open(page, base)
+    _show(page, base)
+    _open_dialog(page)
+    set_input(page, ".ups-scale", 2)
+    set_input(page, ".ups-tile", 96)
+    page.click("#dialog-ok")
+    assert wait_until(lambda: any(
+        t.startswith("upscaled image") for t in _thumb_titles(page)))
+    # the successful upscale persists the dialog settings in the ui-state
+    assert wait_until(lambda: httpx.get(
+        f"{base}/api/ui-state", timeout=10).json()["state"]["upscale"]["scale"] == 2.0)
+    page.reload()
+    page.wait_for_function("brushNames.length >= 1")
+    _open_dialog(page)
+    assert page.evaluate("document.querySelector('.ups-scale').value") == "2"
+    assert page.evaluate("document.querySelector('.ups-tile').value") == "96"
+    page.click("#dialog-cancel")
