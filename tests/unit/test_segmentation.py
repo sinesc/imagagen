@@ -180,20 +180,96 @@ def test_generate_feather_softens_the_edge_and_keeps_the_core(tmp_path):
     assert soft[10, 10] < 255   # the corner softened
 
 
+def _mediapipe_field(grid: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Resample a model grid the way MediaPipe hands the mask back.
+
+    The real segmenter returns the mask at *input image* size, piecewise
+    bilinear on its own grid with the knots at output px ``(i + 0.5) * scale``
+    (measured: the breakpoints of the returned field sit at the centre of
+    every output cell). Fakes must reproduce that, otherwise they describe a
+    field the model can never produce - and a plain PIL resize puts its
+    knots half a pixel elsewhere.
+    """
+    grid = np.clip(np.asarray(grid, dtype=np.float64), 0.0, 1.0)
+    gh, gw = grid.shape
+    sx, sy = width / gw, height / gh
+
+    def axis(n_out: int, n_grid: int, s: float):
+        u = np.clip(np.arange(n_out, dtype=np.float64) / s - 0.5, 0.0, n_grid - 1.0)
+        lo = np.minimum(np.floor(u).astype(np.intp), n_grid - 2)
+        return lo, u - lo, lo + 1
+
+    x0, tx, x1 = axis(width, gw, sx)
+    y0, ty, y1 = axis(height, gh, sy)
+    tx, ty = tx[None, :], ty[:, None]
+    top = grid[y0][:, x0] * (1.0 - tx) + grid[y0][:, x1] * tx
+    bot = grid[y1][:, x0] * (1.0 - tx) + grid[y1][:, x1] * tx
+    return (top * (1.0 - ty) + bot * ty).astype(np.float32)
+
+
 def test_generate_shifts_mask_back_by_half_a_model_cell(tmp_path):
     # MediaPipe's mask grid sits half a model cell (W/512 px, H/512 px for
     # the 256px models) right/below the true image content; generate()
-    # compensates on the continuous confidence, so a step edge at x=512 /
-    # y=256 of a 1024x512 image must land at 510/255 (cell = 4 px here).
+    # compensates, so the grid boundary between cell 127 and 128 of a
+    # 1024x512 image (cell = 4 x 2 px) must land at x=510 / y=255.
     H, W = 512, 1024
-    conf = np.zeros((H, W), np.float32)
-    conf[256:, 512:] = 1.0  # ON block: vertical edge at x=512, horizontal at y=256
+    grid = np.zeros((256, 256), np.float32)
+    grid[128:, 128:] = 1.0  # ON block: edges between grid cells 127 and 128
+    conf = _mediapipe_field(grid, W, H)
     svc = make_service(tmp_path, {"m.tflite": (["background", "hair"], [[0.0], conf])})
-    mask = svc.generate("m.tflite", ["hair"], np.zeros((H, W, 3), np.uint8))
+    mask = svc.generate("m.tflite", ["hair"], np.zeros((H, W, 3), np.uint8),
+                        threshold=0.5)
     # vertical edge: content moves left by 1024/512 = 2 px -> ON from x=510
     assert mask[400, 509] == 0 and mask[400, 510] == 255
     # horizontal edge: content moves up by 512/512 = 1 px -> ON from y=255
     assert mask[254, 700] == 0 and mask[255, 700] == 255
+
+
+def test_generate_renders_diagonal_edges_without_staircasing(tmp_path):
+    # A 45-degree edge in the model grid used to come out as a stack of
+    # one-cell steps (half a cell of positional error per step). The
+    # sub-cell contour must keep the boundary on the ideal line instead.
+    H = W = 1024  # model cell = 4 output px
+    y, x = np.mgrid[0:256, 0:256].astype(np.float32)
+    grid = np.clip(0.5 + (x - y) * 0.5, 0.0, 1.0)  # diagonal ramp, 1 cell wide
+    conf = _mediapipe_field(grid, W, H)
+    svc = make_service(tmp_path, {"m.tflite": (["background", "hair"], [[0.0], conf])})
+    mask = svc.generate("m.tflite", ["hair"], np.zeros((H, W, 3), np.uint8),
+                        threshold=0.5)
+    # first ON pixel per row along the diagonal stretch
+    rows = np.arange(200, H - 200)
+    edge = np.array([int(np.flatnonzero(mask[r] > 127)[0]) for r in rows])
+    fit = np.polyfit(rows, edge, 1)
+    dev = edge - np.polyval(fit, rows)
+    assert abs(fit[0] - 1.0) < 0.02          # the edge really is diagonal
+    assert dev.std() < 0.5 and np.abs(dev).max() <= 1.0  # was ~2.8 px (half a cell)
+    # and the boundary is anti-aliased rather than hard-stepped
+    assert int(((mask > 0) & (mask < 255)).sum()) > 0
+
+
+def test_generate_small_image_uses_the_direct_threshold(tmp_path):
+    # Below MODEL_INPUT_SIZE a model cell is smaller than an output pixel,
+    # so the vectorized contour is skipped and the field is simply cut.
+    conf = np.zeros((128, 128), np.float32)
+    conf[32:96, 32:96] = 1.0
+    svc = make_service(tmp_path, {"m.tflite": (["background", "hair"], [[0.0], conf])})
+    mask = svc.generate("m.tflite", ["hair"], np.zeros((128, 128, 3), np.uint8))
+    assert set(np.unique(mask)) <= {0, 255}   # no anti-aliased edge pixels
+    assert mask[64, 64] == 255 and mask[10, 10] == 0
+
+
+def test_generate_holes_survive_the_vectorized_fill(tmp_path):
+    # A plain polygon fill would paint every contour solid and close the
+    # gap the shape leaves; the ring must stay a ring.
+    H = W = 512
+    grid = np.ones((256, 256), np.float32)
+    grid[96:160, 96:160] = 0.0  # a hole between grid cells 95/96 and 159/160
+    conf = _mediapipe_field(grid, W, H)
+    svc = make_service(tmp_path, {"m.tflite": (["background", "hair"], [[0.0], conf])})
+    mask = svc.generate("m.tflite", ["hair"], np.zeros((H, W, 3), np.uint8),
+                        threshold=0.5)
+    assert mask[256, 256] == 0      # the hole stayed open
+    assert mask[100, 256] == 255    # ... inside the surrounding shape
 
 
 def test_generate_feather_rejects_out_of_range(tmp_path):
