@@ -283,3 +283,68 @@ def test_crop_single_click_is_noop(page, server):
 
     assert _canvas_size(base) == (200, 150)
     assert page.locator("#thumbs img").count() == 0
+
+
+def _overlay_ink(page, x0, y0, x1, y1):
+    """Device pixels in the canvas-px rect [x0,x1)x[y0,y1) of the DISPLAY
+    canvas that differ from the flat BG, i.e. carry overlay ink."""
+    return page.evaluate(
+        """([x0, y0, x1, y1, bg]) => {
+            const c = document.getElementById('canvas');
+            const dx0 = Math.round((view.ox + x0 * view.scale) * view.dpr);
+            const dy0 = Math.round((view.oy + y0 * view.scale) * view.dpr);
+            const dx1 = Math.round((view.ox + x1 * view.scale) * view.dpr);
+            const dy1 = Math.round((view.oy + y1 * view.scale) * view.dpr);
+            const d = c.getContext('2d')
+              .getImageData(dx0, dy0, dx1 - dx0, dy1 - dy0).data;
+            let n = 0;
+            for (let i = 0; i < d.length; i += 4) {
+              const lift = Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1])
+                + Math.abs(d[i + 2] - bg[2]);
+              if (lift > 40) n++;
+            }
+            return n;
+        }""",
+        [x0, y0, x1, y1, list(BG)],
+    )
+
+
+def test_crop_drag_shows_size_label(page, server):
+    base, _ = server
+    _open(page, base)
+    _show(page, base)  # 200x150
+    page.click("#tool-crop")
+
+    page.mouse.move(*screen_pos(page, 50, 30))
+    page.mouse.down()
+    page.mouse.move(*screen_pos(page, 150, 100), steps=5)
+
+    # the selected size ("100x70") is drawn inside the box's bottom-right
+    # corner while dragging; the rest of the box interior stays clean
+    corner = _overlay_ink(page, 150 - 60, 100 - 20, 150 - 3, 100 - 3)
+    far = _overlay_ink(page, 53, 33, 120, 50)
+    assert corner > 20, f"no size label in the bottom-right corner: {corner}"
+    assert far == 0, f"unexpected ink away from the label: {far}"
+
+    # aborting the selection takes the label with it
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    assert _overlay_ink(page, 53, 33, 147, 97) == 0
+
+
+def test_copy_drag_shows_size_label(page, server):
+    base, _ = server
+    _open(page, base)
+    _show(page, base)  # 200x150
+    page.keyboard.press("y")  # copy tool
+
+    page.mouse.move(*screen_pos(page, 50, 30))
+    page.mouse.down()
+    page.mouse.move(*screen_pos(page, 150, 100), steps=5)
+    assert _overlay_ink(page, 150 - 60, 100 - 20, 150 - 3, 100 - 3) > 20
+
+    page.mouse.up()
+    assert page.evaluate("view.clip ? [view.clip.w, view.clip.h] : null") == [100, 70]
+    # the copy left no overlay behind (and never crops)
+    assert _overlay_ink(page, 53, 33, 147, 97) == 0
+    assert _canvas_size(base) == (200, 150)

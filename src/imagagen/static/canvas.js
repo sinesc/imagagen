@@ -2310,6 +2310,21 @@ function drawCropOverlay(ctx) {
   ctx.lineWidth = 1 / view.scale;
   ctx.strokeStyle = "rgba(255,255,255,0.95)";
   ctx.strokeRect(r.x, r.y, r.w, r.h);
+  // the selected region in image-space px, tucked inside the box's
+  // bottom-right corner (same style as the mask bbox size label)
+  {
+    const fs = 15 / view.scale; // ~15 screen px
+    ctx.font = `${fs}px system-ui, sans-serif`;
+    ctx.fillStyle = "rgba(128,128,128,0.9)";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    // thin dark drop shadow so the grey text stays readable on bright canvas
+    ctx.shadowColor = "rgba(0,0,0,0.85)";
+    ctx.shadowBlur = 1;
+    ctx.shadowOffsetY = 1;
+    const inset = 2 / view.scale;
+    ctx.fillText(`${Math.round(r.w)}x${Math.round(r.h)}`, r.x + r.w - inset, r.y + r.h - inset);
+  }
   ctx.restore();
 }
 
