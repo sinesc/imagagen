@@ -5,10 +5,18 @@ configurations, the model-config create/edit dialog, the LoRA list rows,
 and preset select/application. Uses the mock-backend server in a temp root.
 """
 
+import json
 import time
 
 import httpx
-from conftest import combo_items, combo_pick, combo_seq, wait_until
+from conftest import (
+    combo_items,
+    combo_pick,
+    combo_seq,
+    manage_list,
+    manage_rows,
+    wait_until,
+)
 
 
 def _open(page, base, extra="state.entries.length >= 1"):
@@ -504,7 +512,7 @@ def test_preset_clone_prefills_new_preset(page, server):
     # the clone button between edit and delete opens the create dialog with
     # the source's fields prefilled (name made unique, group/values/checkboxes
     # copied) and saving leaves the source untouched
-    base, _ = server
+    base, root = server
     with httpx.Client(base_url=base, timeout=10) as c:
         r = c.post("/api/presets", json={
             "name": "Src", "group": "Grp", "width": 768, "sampler": "Euler a",
@@ -528,11 +536,12 @@ def test_preset_clone_prefills_new_preset(page, server):
     row.locator("button[title=clone]").click()
 
     # a new-preset dialog (not "Edit preset") prefilled from the source.
-    # "Src copy" already exists, so the name becomes "Src copy 2"
+    # "Src copy" exists only UNGROUPED, so it is free inside "Grp" (names
+    # are unique per group) -> the clone keeps the plain "Src copy"
     wait_until(lambda: page.locator("#dialog-title").inner_text() == "New preset")
     box = page.locator(".preset-dialog")
     name_in = box.locator("label input").first
-    assert name_in.input_value() == "Src copy 2"
+    assert name_in.input_value() == "Src copy"
     assert box.locator("label").nth(1).locator("input").input_value() == "Grp"
     wrow = box.locator(".preset-row", has_text="width").first
     assert wrow.locator(".preset-cb").is_checked()
@@ -550,10 +559,13 @@ def test_preset_clone_prefills_new_preset(page, server):
     page.click("#dialog-ok")
     wait_until(lambda: page.locator("#dialog-title").inner_text() == "Setting presets")
     with httpx.Client(base_url=base, timeout=10) as c:
-        clone = c.get("/api/presets/src-copy-2").json()["preset"]
-        src = c.get("/api/presets/src").json()["preset"]
-        copy = c.get("/api/presets/src-copy").json()["preset"]
-    assert clone["name"] == "Src copy 2" and clone["group"] == "Grp"
+        clone = c.get("/api/presets/src-copy", params={"group": "Grp"}).json()["preset"]
+        src = c.get("/api/presets/src", params={"group": "Grp"}).json()["preset"]
+        copy = c.get("/api/presets/src-copy", params={"group": ""}).json()["preset"]
+    assert clone["name"] == "Src copy" and clone["group"] == "Grp"
+    # the two same-named presets are separate files (group-prefixed vs bare)
+    assert (root / "user" / "presets" / "grp__src-copy.json").is_file()
+    assert (root / "user" / "presets" / "src-copy.json").is_file()
     assert clone["width"] == 832 and clone["sampler"] == "Euler a"
     assert clone["controls"]["width"] and clone["controls"]["sampler"]
     assert not clone["controls"]["height"]
@@ -659,7 +671,7 @@ def test_preset_groups_in_dropdown_and_dialog(page, server):
     # the main UI's preset dropdown renders one optgroup per group;
     # ungrouped presets are plain options. The edit dialog has a "group"
     # field under the name.
-    base, _ = server
+    base, root = server
     with httpx.Client(base_url=base, timeout=10) as c:
         for name, group in [("Outpaint A", "Outpaint 1440p"),
                             ("Outpaint B", "Outpaint 1440p"),
@@ -683,6 +695,14 @@ def test_preset_groups_in_dropdown_and_dialog(page, server):
     # the dialog offers the group field under the name; saving stores it
     page.click("#preset-manage")
     wait_until(lambda: not page.evaluate("document.getElementById('dialog').hidden"))
+    # the management list groups its rows the same way as the dropdown:
+    # ungrouped presets first, then one header per group, names sorted inside
+    assert manage_list(page) == [
+        ["item", "Loose"],
+        ["group", "Outpaint 1440p"],
+        ["item", "Outpaint A"],
+        ["item", "Outpaint B"],
+    ]
     page.click("text=+ New preset")
     wait_until(lambda: not page.evaluate("document.getElementById('dialog').hidden"))
     box = page.locator(".preset-dialog")
@@ -696,9 +716,18 @@ def test_preset_groups_in_dropdown_and_dialog(page, server):
     # saving returns to the management list
     wait_until(lambda: page.evaluate(
         "document.getElementById('dialog-title').textContent") == "Setting presets")
+    assert manage_list(page) == [
+        ["item", "Loose"],
+        ["group", "Outpaint 1440p"],
+        ["item", "New grouped"],
+        ["item", "Outpaint A"],
+        ["item", "Outpaint B"],
+    ]
     with httpx.Client(base_url=base, timeout=10) as c:
         p = c.get("/api/presets/new-grouped").json()["preset"]
     assert p["group"] == "Outpaint 1440p"
+    # the grouped preset's file carries the group prefix
+    assert (root / "user" / "presets" / "outpaint-1440p__new-grouped.json").is_file()
     # close the management list to get back to the main UI
     page.click("#dialog-ok")
     wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
@@ -710,6 +739,107 @@ def test_preset_groups_in_dropdown_and_dialog(page, server):
         ["item", "Outpaint A"],
         ["item", "Outpaint B"],
     ])
+
+
+def test_preset_legacy_group_file_migrates_on_edit(page, server):
+    """A preset file written before grouped presets got the group-prefixed
+    filename keeps loading, and editing it in the UI moves it to the new
+    file (no duplicate left behind)."""
+    base, root = server
+    d = root / "user" / "presets"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "legacy.json").write_text(json.dumps({
+        "name": "Legacy", "group": "Grp", "width": 512,
+        "controls": {"width": True}}))
+    _open(page, base, "state.presets.length >= 1")
+
+    page.click("#preset-manage")
+    wait_until(lambda: page.locator(".preset-manage-row").count() == 1)
+    assert manage_list(page) == [["group", "Grp"], ["item", "Legacy"]]
+    page.locator(".preset-manage-row .mini").first.click()
+    wait_until(lambda: page.locator("#dialog-title").inner_text() == "Edit preset")
+    page.locator(".preset-dialog .preset-row", has_text="width").first \
+        .locator(".preset-val").fill("640")
+    page.click("#dialog-ok")
+    wait_until(lambda: page.text_content("#dialog-title") == "Setting presets")
+    assert (d / "grp__legacy.json").is_file()
+    assert not (d / "legacy.json").exists()
+    assert page.evaluate("state.presets.length") == 1
+    with httpx.Client(base_url=base, timeout=10) as c:
+        p = c.get("/api/presets/legacy", params={"group": "Grp"}).json()["preset"]
+    assert p["width"] == 640 and p["group"] == "Grp"
+
+
+def test_preset_duplicate_names_across_groups(page, server):
+    """The same preset name may exist in several groups: the management list
+    shows one row per group, editing/deleting one leaves the others alone,
+    and the dropdown keeps every variant selectable."""
+    base, root = server
+    with httpx.Client(base_url=base, timeout=10) as c:
+        for name, group, width in [("Beach", "Locations", 512),
+                                   ("Beach", "Visual Style", 768),
+                                   ("Beach", None, 1024)]:
+            r = c.post("/api/presets", json={
+                "name": name, "group": group, "width": width,
+                "controls": {"width": True}})
+            assert r.status_code == 200, r.text
+    _open(page, base, "state.presets.length >= 3")
+
+    def fetch(c, group):
+        return c.get("/api/presets/Beach",
+                     params={"group": group or ""}).json()["preset"]
+
+    page.click("#preset-manage")
+    wait_until(lambda: not page.evaluate("document.getElementById('dialog').hidden"))
+    # one row per preset, each under its group's header (ungrouped first)
+    assert manage_list(page) == [
+        ["item", "Beach"],
+        ["group", "Locations"], ["item", "Beach"],
+        ["group", "Visual Style"], ["item", "Beach"],
+    ]
+
+    # edit the "Locations" one (the second row): only that preset changes
+    page.locator(".preset-manage-row").nth(1).locator(".mini").first.click()
+    wait_until(lambda: page.locator("#dialog-title").inner_text() == "Edit preset")
+    wrow = page.locator(".preset-dialog .preset-row", has_text="width").first
+    assert wrow.locator(".preset-val").input_value() == "512"
+    wrow.locator(".preset-val").fill("640")
+    page.click("#dialog-ok")
+    wait_until(lambda: page.text_content("#dialog-title") == "Setting presets")
+    with httpx.Client(base_url=base, timeout=10) as c:
+        assert fetch(c, "Locations")["width"] == 640
+        assert fetch(c, "Visual Style")["width"] == 768
+        assert fetch(c, None)["width"] == 1024
+        # grouped presets live in group-prefixed files, the bare name is
+        # ambiguous and finds nothing
+        assert (root / "user" / "presets" / "locations__beach.json").is_file()
+        assert c.get("/api/presets/beach").status_code == 404
+
+    # delete the "Visual Style" one: the other two survive
+    page.on("dialog", lambda d: d.accept())
+    page.locator(".preset-manage-row").nth(2).locator(".mini").last.click()
+    wait_until(lambda: manage_rows(page) == ["Beach", "Beach"])
+    assert manage_list(page) == [
+        ["item", "Beach"],
+        ["group", "Locations"], ["item", "Beach"],
+    ]
+    assert not (root / "user" / "presets" / "visual-style__beach.json").exists()
+    page.click("#dialog-ok")
+    wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
+
+    # the dropdown lists both variants (same text, different groups) and
+    # picking the grouped one applies THAT preset
+    assert combo_seq(page, page.locator("#preset")) == [
+        ["item", "Beach"],
+        ["group", "Locations"],
+        ["item", "Beach"],
+    ]
+    combo_pick(page, page.locator("#preset"), "Locations/Beach")
+    wait_until(lambda: page.input_value("#width") == "640")
+    assert page.evaluate("document.getElementById('preset').value") == "Locations/Beach"
+    # the closed box shows the bare name, not the key
+    assert page.evaluate(
+        "document.querySelector('#preset .combo-input').value") == "Beach"
 
 
 # ---------------- PNG import restores the configuration ----------------

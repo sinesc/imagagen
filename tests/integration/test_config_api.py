@@ -329,6 +329,35 @@ def test_preset_crud_and_apply_payload(client, tmp_path):
     r = client.post("/api/presets", json={"name": "Blank group", "group": ""})
     assert r.status_code == 200
     assert client.get("/api/presets/blank-group").json()["preset"]["group"] is None
+    # the grouped preset's file carries the group prefix; the group query
+    # parameter addresses it explicitly
+    assert (tmp_path / "user" / "presets" / "touchup__grouped.json").is_file()
+    assert client.get("/api/presets/grouped", params={"group": "Touchup"}
+                      ).json()["preset"]["group"] == "Touchup"
+
+    # the same name in another group is a separate preset (its own file);
+    # the bare name is ambiguous and finds nothing
+    assert client.post("/api/presets", json={
+        "name": "Grouped", "group": "Other", "width": 64}).status_code == 200
+    assert (tmp_path / "user" / "presets" / "other__grouped.json").is_file()
+    assert client.get("/api/presets/grouped").status_code == 404
+    assert client.get("/api/presets/grouped",
+                      params={"group": "Other"}).json()["preset"]["width"] == 64
+    # re-grouping an existing preset renames its file (old_group given)
+    assert client.post("/api/presets", json={
+        "name": "Grouped", "group": "Other", "width": 64,
+        "old_name": "Grouped", "old_group": "Touchup"}).status_code == 200
+    assert not (tmp_path / "user" / "presets" / "touchup__grouped.json").exists()
+    assert client.get("/api/presets").json()["presets"] == [
+        {"name": "Big square", "group": None},
+        {"name": "Blank group", "group": None},
+        {"name": "Grouped", "group": "Other"},
+    ]
+    assert client.post("/api/presets/delete",
+                       json={"name": "Grouped", "group": "Touchup"}).status_code == 404
+    assert client.post("/api/presets/delete",
+                       json={"name": "Grouped", "group": "Other"}).json() == {"ok": True}
+    assert client.get("/api/presets/grouped").status_code == 404
 
     body = client.get("/api/presets/big-square").json()
     p = body["preset"]
@@ -349,7 +378,7 @@ def test_preset_crud_and_apply_payload(client, tmp_path):
     })
     assert r.status_code == 200
     assert client.get("/api/presets/big-square").json()["preset"]["width"] == 512
-    for name in ("Big square", "Grouped", "Blank group"):
+    for name in ("Big square", "Blank group"):
         r = client.post("/api/presets/delete", json={"name": name})
         assert r.json() == {"ok": True}
     assert client.get("/api/presets").json() == {"presets": []}

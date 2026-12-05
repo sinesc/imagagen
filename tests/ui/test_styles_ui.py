@@ -7,7 +7,7 @@ by PNG metadata import. Uses the mock-backend server in a temp root.
 """
 
 import httpx
-from conftest import combo_pick, combo_seq, wait_until
+from conftest import combo_pick, combo_seq, manage_list, manage_rows, wait_until
 
 CSV = "name,prompt,negative_prompt,optgroup"
 SEED_ROWS = "\n".join(
@@ -121,16 +121,15 @@ def test_style_manage_create_edit_delete(page, server):
     base, root = server
     _open(page, base, root)
 
-    # gear opens the configuration list
+    # gear opens the configuration list: ungrouped styles first (no header),
+    # then one header per group (alphabetical), styles sorted inside a group
     page.click("#style-manage")
     wait_until(lambda: not page.evaluate("document.getElementById('dialog').hidden"))
-    # the list keeps the CSV file order (only the dropdown is sorted)
-    names = page.eval_on_selector_all(
-        ".preset-manage-name", "els => els.map(e => e.textContent)"
-    )
-    assert names == [
-        "Cinematic — Photo Styles", "Dunes — Background",
-        "Negs — Negatives", "Plain",
+    assert manage_list(page) == [
+        ["item", "Plain"],
+        ["group", "Background"], ["item", "Dunes"],
+        ["group", "Negatives"], ["item", "Negs"],
+        ["group", "Photo Styles"], ["item", "Cinematic"],
     ]
     # the close-only list dialog has no redundant Cancel button
     assert not page.locator("#dialog-cancel").is_visible()
@@ -154,11 +153,15 @@ def test_style_manage_create_edit_delete(page, server):
     text = (root / "user" / "styles.csv").read_text("utf-8")
     assert "Analog Film" in text and "Photo Styles" in text
 
-    # edit the new style
+    # edit the new style (the last row, inside the "Photo Styles" group)
     rows = page.locator(".preset-manage-row")
-    idx = page.eval_on_selector_all(
-        ".preset-manage-name", "els => els.map(e => e.textContent)"
-    ).index("Analog Film — Photo Styles")
+    assert manage_list(page) == [
+        ["item", "Plain"],
+        ["group", "Background"], ["item", "Dunes"],
+        ["group", "Negatives"], ["item", "Negs"],
+        ["group", "Photo Styles"], ["item", "Analog Film"], ["item", "Cinematic"],
+    ]
+    idx = manage_rows(page).index("Analog Film")
     rows.nth(idx).locator("button").first.click()  # ✎
     wait_until(
         lambda: page.evaluate("document.getElementById('dialog-title').textContent")
@@ -187,9 +190,7 @@ def test_style_manage_create_edit_delete(page, server):
     page.on("dialog", lambda d: d.accept())
     wait_until(lambda: page.evaluate(
         "document.getElementById('dialog-title').textContent") == "Style configuration")
-    idx = page.eval_on_selector_all(
-        ".preset-manage-name", "els => els.map(e => e.textContent)"
-    ).index("Plain")
+    idx = manage_rows(page).index("Plain")
     page.locator(".preset-manage-row").nth(idx).locator("button").nth(1).click()  # ✗
     # the list stays open after a delete; "Plain" is gone from it (4 remain)
     wait_until(lambda: page.locator(".preset-manage-name").count() == 4)

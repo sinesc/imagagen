@@ -5,7 +5,9 @@ checkbox ("controls") deciding whether the preset controls that setting: on
 select, only the checked settings are written into the form, everything else
 is left untouched (concept.md).
 
-File layout (one JSON per preset, filename = sanitized name):
+File layout (one JSON per preset, filename = sanitized name, prefixed with
+the sanitized group for grouped presets so the same name can exist in
+several groups: ``touchup__big-square.json`` vs ``big-square.json``):
 
     {"name": "Big square",
      "group": null,  # optional group label for the dropdown's optgroups
@@ -129,11 +131,28 @@ class Preset(BaseModel):
 
 
 class PresetSaveRequest(Preset):
-    """POST /api/presets body. ``old_name`` names the preset being edited;
-    when the name is changed, the old file is deleted (a rename instead of
-    creating a new preset)."""
+    """POST /api/presets body. ``old_name``/``old_group`` name the preset
+    being edited; when either changes, the old file is deleted (a rename
+    instead of creating a new preset)."""
 
     old_name: str | None = Field(default=None, max_length=120)
+    old_group: str | None = Field(default=None, max_length=120)
+
+
+def preset_stem(group: str | None, name: str) -> str:
+    """Filename stem of a preset: grouped presets are prefixed with the
+    group, so the same name can be used in several groups.
+
+    ``sanitize_prompt`` only ever emits [a-z0-9-], so the "__" separator can
+    never appear inside a sanitized part and the scheme is unambiguous."""
+    n = sanitize_prompt(name, max_len=120)
+    return f"{_group_key(group)}__{n}" if group else n
+
+
+def _group_key(group: str | None) -> str:
+    """Comparison key of a group ("" = ungrouped; sanitize_prompt's "image"
+    fallback for empty strings must not leak into it)."""
+    return sanitize_prompt(group, max_len=120) if group else ""
 
 
 class PresetStore:
@@ -143,56 +162,95 @@ class PresetStore:
         self.dir = presets_dir
         self._lock = threading.RLock()
 
-    def _path(self, name: str) -> Path:
-        return self.dir / f"{sanitize_prompt(name, max_len=120)}.json"
+    def _path(self, group: str | None, name: str) -> Path:
+        return self.dir / f"{preset_stem(group, name)}.json"
+
+    def _scan(self) -> list[tuple[Path, Preset]]:
+        """(file, preset) of every loadable preset file, in filename order.
+
+        The file is kept alongside the preset: a legacy file's name need not
+        match what preset_stem() would produce for it."""
+        out: list[tuple[Path, Preset]] = []
+        if self.dir.is_dir():
+            for f in sorted(self.dir.glob("*.json")):
+                p = self._load(f)
+                if p is not None:
+                    out.append((f, p))
+        return out
 
     def all(self) -> list[Preset]:
-        """Every loadable preset, in filename (name) order."""
+        """Every loadable preset, in filename order."""
         with self._lock:
-            out = []
-            if self.dir.is_dir():
-                for f in sorted(self.dir.glob("*.json")):
-                    p = self.get(f.stem)
-                    if p is not None:
-                        out.append(p)
-            return out
+            return [p for _, p in self._scan()]
 
     def names(self) -> list[str]:
         return [p.name for p in self.all()]
 
-    def get(self, id_: str) -> Preset | None:
-        """Look up by sanitized id or by display name (both map to the
-        same file, since files are named after the sanitized name)."""
-        with self._lock:
-            f = self.dir / f"{sanitize_prompt(id_, max_len=120)}.json"
-            if not f.is_file():
-                return None
-            try:
-                return Preset.model_validate(json.loads(f.read_text("utf-8")))
-            except (OSError, json.JSONDecodeError, Exception):
-                return None
+    @staticmethod
+    def _load(f: Path) -> Preset | None:
+        try:
+            return Preset.model_validate(json.loads(f.read_text("utf-8")))
+        except (OSError, json.JSONDecodeError, Exception):
+            return None
 
-    def save(self, preset: Preset, old_name: str | None = None) -> str:
-        """Save the preset (in place if the name is unchanged). If ``old_name``
-        is given and maps to a different file, the old file is deleted:
-        renaming a preset renames it instead of creating a new one."""
+    def _entries(self, name: str, group: str | None) -> list[tuple[Path, Preset]]:
+        """The (file, preset) pairs whose display name matches (a preset is
+        addressed by its display name or by its sanitized form, so both
+        resolve to the same entry; the group is compared the same way).
+
+        ``group=None`` searches every group; "" means the ungrouped ones.
+        """
+        want = sanitize_prompt(name, max_len=120)
+        want_group = None if group is None else _group_key(group)
+        out = []
+        for f, p in self._scan():
+            if want_group is not None and _group_key(p.group) != want_group:
+                continue
+            if p.name == name or sanitize_prompt(p.name, max_len=120) == want:
+                out.append((f, p))
+        return out
+
+    def get(self, name: str, group: str | None = None) -> Preset | None:
+        """Look up a preset by display name (or sanitized form) and group
+        ("" = ungrouped, None = any group). Without a group a name that
+        matches several presets is ambiguous and returns None (the caller
+        reports "unknown preset").
+
+        The lookup scans the loaded files rather than building a filename,
+        so a legacy preset whose file predates the group prefix (or whose
+        group was edited by hand) still resolves."""
         with self._lock:
-            id_ = sanitize_prompt(preset.name, max_len=120)
+            matches = self._entries(name, group)
+            return matches[0][1] if len(matches) == 1 else None
+
+    def save(self, preset: Preset, old_name: str | None = None,
+             old_group: str | None = None) -> str:
+        """Save the preset (in place if its name and group are unchanged).
+        If ``old_name`` is given, every other file holding that preset is
+        deleted: renaming or re-grouping renames the preset instead of
+        creating a new one, and a legacy file (written before grouped
+        presets got the group prefix) is replaced by the new filename."""
+        with self._lock:
             self.dir.mkdir(parents=True, exist_ok=True)
-            tmp = self._path(preset.name).with_suffix(".json.tmp")
+            path = self._path(preset.group, preset.name)
+            tmp = path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(preset.to_dict(), indent=2, ensure_ascii=False) + "\n",
                            "utf-8")
-            tmp.replace(self._path(preset.name))
+            tmp.replace(path)
             if old_name:
-                old_id = sanitize_prompt(old_name, max_len=120)
-                if old_id != id_:
-                    self._path(old_name).unlink(missing_ok=True)
-            return id_
+                # found by scanning (its filename may predate the group
+                # prefix), never by building the expected filename
+                for f, _ in self._entries(old_name, old_group):
+                    if f != path:
+                        f.unlink(missing_ok=True)
+            return path.stem
 
-    def delete(self, name: str) -> bool:
+    def delete(self, name: str, group: str | None = None) -> bool:
+        """Delete the preset with this name and group ("" = ungrouped).
+        Without a group an ambiguous name deletes nothing."""
         with self._lock:
-            f = self._path(name)
-            if not f.is_file():
+            matches = self._entries(name, group)
+            if len(matches) != 1:
                 return False
-            f.unlink()
+            matches[0][0].unlink(missing_ok=True)
             return True

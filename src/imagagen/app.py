@@ -699,19 +699,25 @@ def create_app(
         ]}
 
     @app.get("/api/presets/{name}")
-    def preset_get(name: str) -> dict:
-        p = app.state.preset_store.get(name)
+    def preset_get(name: str, group: str | None = None) -> dict:
+        # the group parameter disambiguates presets sharing a name across
+        # groups ("" = the ungrouped one); without the parameter a name that
+        # matches several presets finds nothing
+        p = app.state.preset_store.get(name, group=group)
         if p is None:
             return JSONResponse({"error": f"unknown preset: {name!r}"}, status_code=404)
         return {"preset": p.to_dict()}
 
     @app.post("/api/presets")
     def preset_save(req: PresetSaveRequest) -> dict:
-        # old_name identifies the preset being edited: a name change renames
-        # it (old file deleted) instead of creating a new preset
+        # old_name/old_group identify the preset being edited: a name or
+        # group change renames it (old file deleted) instead of creating a
+        # new preset
         try:
-            p = Preset.model_validate(req.model_dump(exclude={"old_name"}))
-            id_ = app.state.preset_store.save(p, old_name=req.old_name)
+            p = Preset.model_validate(
+                req.model_dump(exclude={"old_name", "old_group"}))
+            id_ = app.state.preset_store.save(p, old_name=req.old_name,
+                                              old_group=req.old_group)
         except (PresetError, ValidationError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         return {"ok": True, "id": id_}
@@ -719,7 +725,10 @@ def create_app(
     @app.post("/api/presets/delete")
     def preset_delete(body: dict) -> dict:
         name = body.get("name", "")
-        if not app.state.preset_store.delete(name):
+        # an absent group searches every group (an ambiguous name then finds
+        # nothing); the UI always sends one ("" = ungrouped)
+        group = body.get("group") if "group" in body else None
+        if not app.state.preset_store.delete(name, group=group):
             return JSONResponse({"error": f"unknown preset: {name!r}"}, status_code=404)
         return {"ok": True}
 

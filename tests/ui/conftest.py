@@ -142,6 +142,22 @@ def combo_items(page, root):
     return [t for k, t in combo_seq(page, root) if k == "item"]
 
 
+def manage_list(page):
+    """The open management dialog's list (styles / presets) as [kind, text]
+    pairs in display order: kind is 'group' for a .preset-manage-group
+    header, 'item' for a .preset-manage-row (its name)."""
+    return page.evaluate(
+        """() => [...document.querySelectorAll('.preset-manage > *')].map(
+            (e) => e.classList.contains('preset-manage-group')
+                ? ['group', e.textContent]
+                : ['item', e.querySelector('.preset-manage-name').textContent])""")
+
+
+def manage_rows(page):
+    """The item texts of the open management dialog (headers excluded)."""
+    return [t for k, t in manage_list(page) if k == "item"]
+
+
 # ---------------- canvas state helpers (server-side, authoritative) ----
 
 

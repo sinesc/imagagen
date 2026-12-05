@@ -426,20 +426,44 @@ function openStyleDialog(existing, onClose = null) {
   }, "Save", onClose);
 }
 
+// Row order for the management lists (styles, presets): ungrouped items
+// first (no header), then one header per group (alphabetical) with the
+// items sorted by name inside it - the same convention the style/preset
+// dropdowns use. `items` = [{name, group}] (already filtered); returns
+// [{header}] and [{item}] entries in display order.
+function groupManageRows(items) {
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const out = [];
+  items.filter((p) => !p.group).sort(byName).forEach((p) => out.push({ item: p }));
+  const groups = [...new Set(items.map((p) => p.group).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  for (const g of groups) {
+    out.push({ header: g });
+    items.filter((p) => p.group === g).sort(byName)
+      .forEach((p) => out.push({ item: p }));
+  }
+  return out;
+}
+
 let styleManageFilter = ""; // survives dialog round-trips (edit/new returns here)
 function openStyleManage() {
   const list = el("div", { class: "preset-manage" });
   const newBtn = el("button", { class: "mini", type: "button" }, "+ New style");
   let filter = styleManageFilter;
   const render = () => {
-    list.querySelectorAll(".preset-manage-row, .muted").forEach((r) => r.remove());
+    list.querySelectorAll(".preset-manage-row, .preset-manage-group, .muted").forEach((r) => r.remove());
+    // the filter matches name OR group, so typing a group keeps its rows
+    // (and thus its header) visible
     const shown = state.styles.filter((s) =>
       !filter || (s.name + " " + (s.optgroup || "")).toLowerCase().includes(filter));
     if (!state.styles.length) list.append(el("div", { class: "muted" }, "no styles yet"));
     else if (!shown.length) list.append(el("div", { class: "muted" }, "no matches"));
-    shown.forEach((s) => {
+    for (const row of groupManageRows(
+      shown.map((s) => ({ name: s.name, group: s.optgroup || null, s })))) {
+      if (row.header) { list.append(el("div", { class: "preset-manage-group" }, row.header)); continue; }
+      const s = row.item.s;
       const nameEl = el("span", { class: "preset-manage-name" },
-        s.name + (s.optgroup ? ` — ${s.optgroup}` : "") + (s.temporary ? " (temporary)" : ""));
+        s.name + (s.temporary ? " (temporary)" : ""));
       const edit = el("button", { class: "mini icon", type: "button", title: s.temporary ? "copy to styles.csv" : "edit" }, "✎");
       const del = el("button", { class: "mini icon", type: "button", title: s.temporary ? "drop (temporary styles are not in styles.csv)" : "delete" }, "✗");
       // saving/cancelling returns to this management list
@@ -460,7 +484,7 @@ function openStyleManage() {
         render();
       };
       list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, del));
-    });
+    }
   };
   render();
   newBtn.onclick = () => { closeDialog(); openStyleDialog(null, openStyleManage); };
@@ -1813,11 +1837,22 @@ function onUserFieldChange(id) {
   if (state.activePreset.keys.includes(key)) clearActivePreset();
 }
 
-async function applyPreset(name) {
-  if (!name) return false;
+// state.presets: [{name, group|null}] (name-sorted, from /api/presets)
+// The dropdown's option value: names may repeat across groups, so the group
+// is part of the key (the option text stays the bare name).
+const presetKey = (p) => (p.group ? `${p.group}/${p.name}` : p.name);
+
+async function applyPreset(key) {
+  if (!key) return false;
+  // the dropdown's value is the preset's key (see presetKey): resolve it
+  // back to the (name, group) pair the API addresses the preset with
+  const entry = state.presets.find((p) => presetKey(p) === key);
+  const name = entry ? entry.name : key;
+  const group = entry ? entry.group : null;
   let p;
   try {
-    const res = await fetch(`/api/presets/${encodeURIComponent(name)}`);
+    const res = await fetch(
+      `/api/presets/${encodeURIComponent(name)}?group=${encodeURIComponent(group || "")}`);
     if (!res.ok) throw new Error(`preset: ${res.status}`);
     p = (await res.json()).preset;
   } catch (e) {
@@ -1833,32 +1868,32 @@ async function applyPreset(name) {
     // family's form. A programmatic .value write fires no change event, so
     // this repeats the model dropdown's onchange work.
     if (controls.model_config_name && p.model_config_name) {
-      const entry = findEntryByConfigName(p.model_config_name);
-      if (!entry)
+      const cfgEntry = findEntryByConfigName(p.model_config_name);
+      if (!cfgEntry)
         throw new Error(`model configuration "${p.model_config_name}" not found`);
-      $("model").value = entry.id;
-      await selectModel(entry.id);
+      $("model").value = cfgEntry.id;
+      await selectModel(cfgEntry.id);
       await refreshSamplers();
       applyFamilyControls();
       await refreshLoras();
     }
-    for (const key of PRESET_KEYS) {
-      if (!controls[key] || p[key] === null || p[key] === undefined) continue;
-      if (key === "model_config_name") continue; // handled above (async)
+    for (const field of PRESET_KEYS) {
+      if (!controls[field] || p[field] === null || p[field] === undefined) continue;
+      if (field === "model_config_name") continue; // handled above (async)
       // "" resets sampler/scheduler to "Model default" (the main UI's
       // empty option); mode has no empty state
-      if (p[key] === "" && key !== "sampler" && key !== "scheduler") continue;
-      if (key === "loras") renderMainLoras(p[key]);
-      else if (key === "mode") {
-        $("mode").value = p[key];
+      if (p[field] === "" && field !== "sampler" && field !== "scheduler") continue;
+      if (field === "loras") renderMainLoras(p[field]);
+      else if (field === "mode") {
+        $("mode").value = p[field];
         syncMode();
       }
       // outpaint placement lives in JS state (no form input of its own)
-      else if (key === "placement_x") state.outpaintPlacement.x = p[key];
-      else if (key === "placement_y") state.outpaintPlacement.y = p[key];
+      else if (field === "placement_x") state.outpaintPlacement.x = p[field];
+      else if (field === "placement_y") state.outpaintPlacement.y = p[field];
       // sidebar ids are hyphenated but preset keys use underscores
       // (e.g. mask_padding -> #mask-padding); the rest map 1:1
-      else $(key.replace(/_/g, "-")).value = p[key];
+      else $(field.replace(/_/g, "-")).value = p[field];
     }
   } catch (e) {
     setStatus(`Preset "${name}": ${e.message}`, true);
@@ -1867,7 +1902,7 @@ async function applyPreset(name) {
   }
   // remember what we applied so later user edits of these fields clear the box
   state.activePreset = { name, keys: Object.keys(controls).filter((k) => controls[k]) };
-  $("preset").value = name; // keep the selection: the form now matches it
+  $("preset").value = key; // keep the selection: the form now matches it
   viewRedraw(); // a placement-controlled preset moves the overlay box
   scheduleSaveUiState(0);
   setStatus(`Preset "${name}" applied`);
@@ -1883,13 +1918,13 @@ function fillPresetSelect(sel) {
   const opts = [];
   state.presets.filter((p) => !p.group)
     .sort((a, b) => a.name.localeCompare(b.name))
-    .forEach((p) => opts.push({ value: p.name, text: p.name }));
+    .forEach((p) => opts.push({ value: presetKey(p), text: p.name }));
   const groups = [...new Set(state.presets.map((p) => p.group).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b));
   for (const g of groups) {
     state.presets.filter((p) => p.group === g)
       .sort((a, b) => a.name.localeCompare(b.name))
-      .forEach((p) => opts.push({ value: p.name, text: p.name, group: g }));
+      .forEach((p) => opts.push({ value: presetKey(p), text: p.name, group: g }));
   }
   sel.setOptions(opts);
 }
@@ -1900,7 +1935,7 @@ async function loadPresets() {
   const sel = $("preset");
   const cur = sel.value;
   fillPresetSelect(sel);
-  if (state.presets.some((p) => p.name === cur)) sel.value = cur;
+  if (state.presets.some((p) => presetKey(p) === cur)) sel.value = cur;
 }
 
 function presetValueInput(kind, value, emptyLabel = null) {
@@ -1927,9 +1962,13 @@ function presetValueInput(kind, value, emptyLabel = null) {
 }
 
 // clone prefill: "<name> copy" (then "copy 2", "copy 3", ...) so saving the
-// clone cannot silently overwrite the source preset
-function uniquePresetName(base) {
-  const names = new Set(state.presets.map((p) => p.name.toLowerCase()));
+// clone cannot silently overwrite the source preset. Only the presets of the
+// source's group matter: the same name may exist in another group.
+function uniquePresetName(base, group) {
+  const g = (group || "").toLowerCase();
+  const names = new Set(state.presets
+    .filter((p) => (p.group || "").toLowerCase() === g)
+    .map((p) => p.name.toLowerCase()));
   if (!names.has(base.toLowerCase())) return base;
   for (let i = 2; ; i++) {
     const cand = `${base} ${i}`;
@@ -1943,7 +1982,7 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
   const p = existing || {};
   const controls = p.controls || {};
   const nameIn = el("input", { type: "text", maxlength: "120" });
-  nameIn.value = isClone ? uniquePresetName(`${p.name} copy`) : (p.name || "");
+  nameIn.value = isClone ? uniquePresetName(`${p.name} copy`, p.group) : (p.name || "");
   const groupIn = el("input", { type: "text", maxlength: "120",
     placeholder: "optional — presets in the same group are listed together" });
   groupIn.value = p.group || "";
@@ -2025,8 +2064,11 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
     if (!name) { dialogError("name is required"); return false; }
     const body = { name, group: groupIn.value.trim() || null, controls: {} };
     // editing an existing preset: the server renames it (deletes the old
-    // file) when the name changed; creating a new preset omits old_name
-    if (existing && !isClone) body.old_name = existing.name;
+    // file) when its name or group changed; creating one omits old_name
+    if (existing && !isClone) {
+      body.old_name = existing.name;
+      body.old_group = existing.group || null;
+    }
     for (const row of rows.children) {
       const input = row.querySelector("[data-preset-key]");
       const key = input.dataset.presetKey;
@@ -2063,11 +2105,15 @@ function openPresetManage() {
   const newBtn = el("button", { class: "mini", type: "button" }, "+ New preset");
   let filter = presetManageFilter;
   const render = () => {
-    list.querySelectorAll(".preset-manage-row, .muted").forEach((r) => r.remove());
-    const shown = state.presets.filter((p) => !filter || p.name.toLowerCase().includes(filter));
+    list.querySelectorAll(".preset-manage-row, .preset-manage-group, .muted").forEach((r) => r.remove());
+    // the filter matches name OR group, so typing a group keeps its rows
+    const shown = state.presets.filter((p) =>
+      !filter || (p.name + " " + (p.group || "")).toLowerCase().includes(filter));
     if (!state.presets.length) list.append(el("div", { class: "muted" }, "no presets yet"));
     else if (!shown.length) list.append(el("div", { class: "muted" }, "no matches"));
-    shown.forEach((p) => {
+    for (const row of groupManageRows(shown)) {
+      if (row.header) { list.append(el("div", { class: "preset-manage-group" }, row.header)); continue; }
+      const p = row.item;
       const name = p.name;
       const nameEl = el("span", { class: "preset-manage-name" }, name);
       const edit = el("button", { class: "mini icon", type: "button", title: "edit" }, "✎");
@@ -2079,7 +2125,10 @@ function openPresetManage() {
         closeDialog();
         let preset;
         try {
-          preset = (await (await fetch(`/api/presets/${encodeURIComponent(name)}`)).json()).preset;
+          preset = (await (await fetch(
+            // the group ("" = ungrouped) disambiguates duplicate names
+            `/api/presets/${encodeURIComponent(name)}?group=${encodeURIComponent(p.group || "")}`
+          )).json()).preset;
         } catch (e) { setStatus(e.message, true); return; }
         openPresetDialog(preset, openPresetManage, isClone);
       };
@@ -2088,13 +2137,14 @@ function openPresetManage() {
       del.onclick = async () => {
         if (!confirm(`Delete preset "${name}"?`)) return;
         try {
-          await api("/api/presets/delete", { name });
+          // "" = the ungrouped preset (an absent group would search all)
+          await api("/api/presets/delete", { name, group: p.group || "" });
         } catch (e) { setStatus(e.message, true); return; }
         await loadPresets();
         render();
       };
       list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, clone, del));
-    });
+    }
   };
   render();
   newBtn.onclick = () => { closeDialog(); openPresetDialog(null, openPresetManage); };

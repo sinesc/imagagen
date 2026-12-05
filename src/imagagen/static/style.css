@@ -879,3 +879,11 @@ button.danger:hover { background: #a33; }
   padding: 0.2rem 0;
 }
 .preset-manage-name { flex: 1; font-size: 0.85rem; }
+/* group header above a management list's group (styles / presets): the same
+   look as a combobox section header, separated from the rows above it */
+.preset-manage-group {
+  font-size: 0.68rem; color: #888; text-transform: uppercase; letter-spacing: 0.03em;
+  padding-top: 0.4rem; margin-top: 0.1rem;
+  border-top: 1px solid #333;
+}
+.preset-manage-group:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
