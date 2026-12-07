@@ -797,3 +797,115 @@ def test_selection_renders_crisp_pixels_at_high_zoom(page, server):
     # sanity: the line really does cross the edge (both colours present)
     assert any(close(p, BG) <= 30 for p in row)
     assert any(close(p, PATCH) <= 30 for p in row)
+
+
+
+
+# ---------------- cursor-following previews ----------------
+
+def _creep(page, x: float, y: float, dx: float, steps: int):
+    """`steps` pointermove events of `dx` screen px each (sub-pixel creep).
+
+    Playwright rounds real mouse coordinates to integers, so fractional
+    clientX values -- what a trackpad or a 125%-scaled display delivers -- can
+    only be injected as synthetic events, which is all the handler reads.
+    """
+    page.evaluate(
+        """([x, y, dx, steps]) => {
+            const c = document.getElementById('canvas');
+            for (let k = 1; k <= steps; k++) {
+                c.dispatchEvent(new PointerEvent('pointermove', {
+                    clientX: x + dx * k, clientY: y, bubbles: true, pointerId: 1,
+                }));
+            }
+        }""",
+        [x, y, dx, steps],
+    )
+
+
+def _ghost_edges(page) -> tuple[float, float]:
+    """Device-x of the paste ghost's left / right border lines."""
+    return page.evaluate(
+        """() => {
+            const cl = view.clip;
+            const gx = Math.round((view.cursor[0] - view.ox) / view.scale - cl.w / 2);
+            return [(view.ox + gx * view.scale) * view.dpr,
+                    (view.ox + (gx + cl.w) * view.scale) * view.dpr];
+        }"""
+    )
+
+
+def _ring_left(page) -> float:
+    """Device-x of the brush ring's leftmost point."""
+    return page.evaluate(
+        """() => {
+            const cx = (view.cursor[0] - view.ox) / view.scale;
+            const r = Tools.get().size / 2;
+            return (view.ox + (cx - r) * view.scale) * view.dpr;
+        }"""
+    )
+
+
+def _brightest(page, x0: float, x1: float) -> tuple[float, int]:
+    """Device column + brightness of the whitest pixel on the cursor row inside
+    the [x0, x1] device window (the 1-device-px white outlines are antialiased,
+    so the peak is ~150-190 over the dark test image)."""
+    return page.evaluate(
+        """([x0, x1]) => {
+            const c = document.getElementById('canvas');
+            const y = Math.round(view.cursor[1] * view.dpr);
+            const a = Math.max(0, Math.round(x0));
+            const d = c.getContext('2d')
+                  .getImageData(a, y, Math.round(x1) - a, 1).data;
+            let best = -1, bi = 0;
+            for (let i = 0; i < d.length; i += 4) {
+                const m = Math.min(d[i], d[i+1], d[i+2]);
+                if (m > best) { best = m; bi = i; }
+            }
+            return [a + bi / 4, best];
+        }""",
+        [x0, x1],
+    )
+
+
+def test_cursor_preview_follows_sub_pixel_moves(page, server):
+    """Slow pointer motion keeps the placement previews under the cursor.
+
+    The pointermove handler used to redraw only when the cursor had moved at
+    least one SCREEN pixel -- a delta measured event to event, so sub-pixel
+    steps never accumulated and the paste ghost / brush ring parked while the
+    pointer kept creeping (precise placement became a lottery).
+    """
+    base, _ = server
+    _open(page, base)
+    _show(page, base)
+    _copy(page, base, 10, 10, 50, 50)  # a 40x40 clip
+    page.keyboard.press("e")  # paste armed, nothing dropped yet
+    assert page.evaluate("view.sel") is None and page.evaluate("view.clip")
+
+    x, y = screen_pos(page, 100, 100)
+    page.mouse.move(x, y)
+    cx = page.evaluate("view.cursor[0]")
+    _, right = _ghost_edges(page)
+    col, bright = _brightest(page, right - 3, right + 3)
+    assert bright > 100 and abs(col - right) <= 1.5, f"ghost border at {col}, want {right}"
+
+    # 40 events x 0.3 screen px = 12 screen px total, every step below the old
+    # 1 px gate; the ghost (integer canvas px) lands ~3.5 canvas px further in
+    _creep(page, x, y, 0.3, 40)
+    assert abs(page.evaluate("view.cursor[0]") - (cx + 12.0)) < 0.01  # it moved
+    _, right = _ghost_edges(page)
+    col, bright = _brightest(page, right - 3, right + 3)
+    assert bright > 100 and abs(col - right) <= 1.5, f"ghost border at {col}, want {right}"
+
+    # the brush ring follows the same rule (its left edge is clear of the tool
+    # badge, which is drawn to the right of the cursor)
+    page.keyboard.press("d")
+    page.mouse.move(x, y)
+    want = _ring_left(page)
+    col, bright = _brightest(page, want - 3, want + 3)
+    assert bright > 100 and abs(col - want) <= 1.5, f"ring at {col}, want {want}"
+    _creep(page, x, y, 0.3, 40)
+    want = _ring_left(page)
+    col, bright = _brightest(page, want - 3, want + 3)
+    assert bright > 100 and abs(col - want) <= 1.5, f"ring at {col}, want {want}"

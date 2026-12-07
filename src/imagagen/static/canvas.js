@@ -2522,7 +2522,6 @@ function setupCanvasInput() {
       return;
     }
     if (!view.has) return;
-    const oldCursor = view.cursor;
     const p = canvasPoint(e); // also updates view.cursor
     if (view.selDrag) {
       applySelDrag(p);
@@ -2541,7 +2540,6 @@ function setupCanvasInput() {
       viewRedraw();
       return;
     }
-    let redraw = false;
     if (view.stroke) {
       const n = view.stroke.points.length;
       const [lx, ly] = view.stroke.points[n - 1];
@@ -2549,19 +2547,15 @@ function setupCanvasInput() {
       const q = view.stroke.sel ? selLocal(p) : p;
       if (Math.hypot(q[0] - lx, q[1] - ly) * view.scale >= 1) {
         view.stroke.points.push(q);
-        redraw = true;
       }
-    } else if (
-      (!oldCursor ||
-        Math.hypot(
-          p[0] - (oldCursor[0] - view.ox) / view.scale,
-          p[1] - (oldCursor[1] - view.oy) / view.scale
-        ) * view.scale >= 1)
-    ) {
-      // cursor outline moved at least 1 screen px
-      redraw = true;
     }
-    if (redraw) viewRedraw();
+    // The cursor-following previews (brush ring, paste ghost, clone
+    // crosshairs) redraw on EVERY move: gating on a >=1 screen px delta per
+    // event measures each event against the PREVIOUS one, so a slow drag
+    // (sub-pixel steps) never accumulates and the preview parks while the
+    // pointer keeps moving. Chromium already coalesces pointermove to one
+    // event per frame, so this costs at most one redraw per frame.
+    viewRedraw();
   });
   c.addEventListener("pointerleave", () => {
     view.cursor = null;
