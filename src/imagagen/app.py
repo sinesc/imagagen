@@ -15,7 +15,7 @@ import numpy as np
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import memdbg, metadata, wildcards
@@ -32,7 +32,7 @@ from .backends import (
 )
 from .canvas import Canvas, _decode_mask, _decode_png, cover_crop_mask, transform_mask
 from .config import Config, ensure_dirs, load_config
-from .generation import INPAINT_PADDING, GenerationError, with_inpaint
+from .generation import INPAINT_PADDING, GenerationError, fit_ar, resize_shift_mask, with_inpaint
 from .lora_settings import (
     LoraSettings,
     activation_tag_universe,
@@ -350,6 +350,22 @@ class UpscaleBody(BaseModel):
     # model tile size in source-image px (0 = no tiling) + tile overlap
     tile: int = Field(default=192, ge=0, le=512)
     tile_overlap: int = Field(default=8, ge=0, le=48)
+
+
+class ResizeBody(BaseModel):
+    width: int = Field(..., ge=8, le=MAX_SIDE_HARD_LIMIT)
+    height: int = Field(..., ge=8, le=MAX_SIDE_HARD_LIMIT)
+    scaling: str = "cover"          # "cover" | "fit"
+    color: str = "#ffffff"          # hex fill color (fit mode only)
+    auto_color: bool = False        # override color with edge average
+    offset: int = Field(default=0, ge=-100, le=100)
+
+    @field_validator("scaling")
+    @classmethod
+    def _scaling_name(cls, v: str) -> str:
+        if v not in ("cover", "fit"):
+            raise ValueError("scaling must be 'cover' or 'fit'")
+        return v
 
 
 class ReferenceCaptionBody(BaseModel):
@@ -1502,6 +1518,110 @@ def create_app(
         /api/upscale request then answers 409 "aborted"). Reports whether
         an upscale was actually in flight."""
         return {"was_running": upscalers.request_abort()}
+
+    # --- resize ---
+
+    def _hex_to_rgb(color: str) -> tuple[int, int, int]:
+        """#rrggbb -> (r,g,b); invalid input falls back to white."""
+        c = color.lstrip("#")
+        if len(c) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in c):
+            return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
+        return (255, 255, 255)
+
+    def _edge_average_color(img: np.ndarray, edges: tuple[str, str]) -> tuple[int, int, int]:
+        """Average RGB of the pixels along the named image edges."""
+        parts = []
+        for edge in edges:
+            if edge in ("top", "bottom"):
+                parts.append(img[0, :, :] if edge == "top" else img[-1, :, :])
+            else:
+                parts.append(img[:, 0, :] if edge == "left" else img[:, -1, :])
+        stacked = np.concatenate(parts, axis=0)
+        return tuple(int(v) for v in stacked.mean(axis=0))
+
+    def _resize_image_and_mask(src: np.ndarray, mask: np.ndarray,
+                                body: ResizeBody) -> tuple[np.ndarray, np.ndarray]:
+        """Resize ``src`` (and ``mask``) according to ``body``.
+        Returns ``(out_rgb, out_mask)``."""
+        W, H = body.width, body.height
+        src_h, src_w = src.shape[:2]
+        src_pil = Image.fromarray(src)
+
+        if body.scaling == "cover":
+            s = max(W / src_w, H / src_h)
+            sw = max(W, int(round(src_w * s)))
+            sh = max(H, int(round(src_h * s)))
+            resized = src_pil.resize((sw, sh), Image.LANCZOS)
+            x0, y0 = (sw - W) // 2, (sh - H) // 2
+            out = np.asarray(resized.crop((x0, y0, x0 + W, y0 + H)))
+            out_mask = cover_crop_mask(mask, W, H)
+            return out, out_mask
+
+        # fit mode
+        px = 0.5 + body.offset / 200.0
+        sw, sh, ox, oy = fit_ar(src_w, src_h, W, H, px=px, py=0.5)
+        resized = src_pil.resize((sw, sh), Image.LANCZOS)
+
+        if body.auto_color:
+            # The constrained dimension determines which edges border the bars.
+            # Wider target -> source fits height -> left/right bars -> average
+            # the left/right source edges. Taller target -> top/bottom bars.
+            if W / H > src_w / src_h:
+                fill = _edge_average_color(src, ("left", "right"))
+            else:
+                fill = _edge_average_color(src, ("top", "bottom"))
+        else:
+            fill = _hex_to_rgb(body.color)
+
+        canvas = Image.new("RGB", (W, H), fill)
+        canvas.paste(resized, (ox, oy))
+        out = np.asarray(canvas)
+        out_mask = resize_shift_mask(mask, sw, sh, ox, oy, W, H)
+        return out, out_mask
+
+    @app.post("/api/resize")
+    def canvas_resize(body: ResizeBody) -> dict:
+        """Resize the displayed image into a NEW canvas entity.
+        Crop-style: the pre-resize image stays pinned as a restorable
+        thumbnail, the result becomes current. Runs synchronously; no GPU
+        lock is required (pure PIL/numpy)."""
+        if not canvas.has_image():
+            return JSONResponse({"error": "canvas is empty"}, status_code=400)
+        src = canvas.image
+        assert src is not None
+        mask = canvas.mask
+        assert mask is not None
+        src_info = canvas.entity_info(canvas.current_id()) or {}
+
+        try:
+            out_arr, out_mask = _resize_image_and_mask(src, mask, body)
+        except Exception as e:
+            log.exception("resize failed (%dx%d -> %dx%d, %s)",
+                          src.shape[1], src.shape[0], body.width, body.height,
+                          body.scaling)
+            return JSONResponse({"error": f"{type(e).__name__}: {e}"},
+                                status_code=500)
+
+        pnginfo = PngImagePlugin.PngInfo()
+        for k, v in src_info.items():
+            pnginfo.add_text(k, v)
+        buf = BytesIO()
+        Image.fromarray(out_arr).save(buf, format="PNG", pnginfo=pnginfo)
+        new_h, new_w = out_arr.shape[:2]
+        try:
+            prev_id, eid = canvas.import_resized(buf.getvalue(), src_info,
+                                                 out_mask)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {
+            "ok": True,
+            "prev_image_id": prev_id,
+            "resize_image_id": eid,
+            "prev_url": f"/api/canvas/image.png?id={prev_id}",
+            "resize_url": f"/api/canvas/image.png?id={eid}",
+            "width": new_w,
+            "height": new_h,
+        }
 
     @app.get("/api/canvas/image.png")
     def canvas_image_png(id: str) -> Response:

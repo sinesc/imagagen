@@ -114,6 +114,24 @@ class UpscaleSettings(BaseModel):
         return v
 
 
+class ResizeSettings(BaseModel):
+    """Last-used Resize dialog settings."""
+
+    width: int = Field(default=0, ge=0, le=MAX_SIDE_HARD_LIMIT)
+    height: int = Field(default=0, ge=0, le=MAX_SIDE_HARD_LIMIT)
+    scaling: str = "cover"  # "cover" | "fit"
+    color: str = "#ffffff"
+    auto_color: bool = False
+    offset: int = Field(default=0, ge=-100, le=100)
+
+    @field_validator("scaling")
+    @classmethod
+    def _scaling_name(cls, v: str) -> str:
+        if v not in ("cover", "fit"):
+            raise ValueError("resize scaling must be 'cover' or 'fit'")
+        return v
+
+
 class UiState(BaseModel):
     """The UI form fields, with the same limits as the HTML inputs.
 
@@ -208,6 +226,9 @@ class UiState(BaseModel):
     # last-used Upscale dialog settings (the dialog reads them on open and
     # writes them back after a successful upscale, like the seg dialog)
     upscale: UpscaleSettings = Field(default_factory=UpscaleSettings)
+    # last-used Resize dialog settings (width/height default to current
+    # canvas size on first open)
+    resize: ResizeSettings = Field(default_factory=ResizeSettings)
 
     # The generation mode and the selected preset are deliberately NOT
     # persisted: the UI always starts in "generate" mode (there is nothing

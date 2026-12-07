@@ -131,6 +131,7 @@ class Canvas:
         self._upload_counter = 0
         self._crop_counter = 0
         self._upscale_counter = 0
+        self._resize_counter = 0
         # brush PNG lookup: the provided defaults (res/brushes/) are
         # searched first, then the user's brushes (user/brushes/)
         self._brushes_dir = brushes_dir
@@ -496,6 +497,27 @@ class Canvas:
             prev_id = self._current
             eid = f"upscale:{self._upscale_counter}"
             self._upscale_counter += 1
+            self._images[eid] = CanvasImage(
+                id=eid, png=png, info=dict(info),
+                image=_decode_png(png), mask=mask,
+            )
+            self._pin_locked(prev_id)
+            self._pin_locked(eid)
+            self._enter_entity_locked(eid)
+            return prev_id, eid
+
+    def import_resized(self, png: bytes, info: dict,
+                       mask: np.ndarray) -> tuple[str, str]:
+        """Register a resized RGB PNG as a new ``resize:{n}`` entity and
+        make it the displayed image. Mirrors ``import_upscaled``: the
+        previous image is pinned (restorable thumbnail) and the new entity
+        is pinned as well. Returns ``(prev_image_id, resize_image_id)``."""
+        with self._lock:
+            if self._current is None:
+                raise ValueError("cannot resize an empty canvas")
+            prev_id = self._current
+            eid = f"resize:{self._resize_counter}"
+            self._resize_counter += 1
             self._images[eid] = CanvasImage(
                 id=eid, png=png, info=dict(info),
                 image=_decode_png(png), mask=mask,

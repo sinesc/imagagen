@@ -33,6 +33,10 @@ const state = {
   // the sizing mode ("scale" | "size" + its target width/height)
   upscale: { upscaler: "Lanczos", scale: 4, maxSide: 0, tile: 192,
              tileOverlap: 8, mode: "scale", targetW: 0, targetH: 0 },
+  // last-used Resize dialog settings (persisted in ui-state; width/height
+  // default to the current canvas size on first open)
+  resize: { width: 0, height: 0, scaling: "cover", color: "#ffffff",
+            autoColor: false, offset: 0 },
   // the preset currently matching the form: {name, keys} where keys are its
   // enabled control keys. While set, the preset stays selected; a user edit of
   // any covered field clears it (clearActivePreset).
@@ -1370,6 +1374,157 @@ async function openUpscaleDialog() {
   });
 }
 
+function addResizeThumbs(r) {
+  if (!state.thumbs.some((t) => t.image_id === r.prev_image_id)) {
+    state.thumbs.push({ image_id: r.prev_image_id, url: r.prev_url,
+                        resize: true });
+  }
+  state.thumbs.push({ image_id: r.resize_image_id, url: r.resize_url,
+                      resize: true });
+  state.currentThumb = state.thumbs.length - 1;
+  currentEntityId = r.resize_image_id;
+  renderThumbs();
+}
+
+async function openResizeDialog() {
+  const r = state.resize;
+  if (r.width <= 0 || r.height <= 0) {
+    if (view.has) {
+      r.width = view.w;
+      r.height = view.h;
+    } else {
+      r.width = 1024; r.height = 1024;
+    }
+  }
+
+  const widthIn = el("input", { class: "res-width", type: "number",
+    min: "8", max: "16384", step: "1", value: String(r.width) });
+  const heightIn = el("input", { class: "res-height", type: "number",
+    min: "8", max: "16384", step: "1", value: String(r.height) });
+
+  const scaling = el("select", { class: "res-scaling" },
+    el("option", { value: "cover" }, "Touch outside"),
+    el("option", { value: "fit" }, "Touch inside"));
+  scaling.value = r.scaling;
+
+  const color = el("input", { class: "res-color", type: "color",
+    value: r.color });
+  const autoColor = el("input", { class: "res-auto", type: "radio",
+    name: "res-fill", value: "auto" });
+  const colorRadio = el("input", { class: "res-color-radio", type: "radio",
+    name: "res-fill", value: "color", checked: !r.autoColor });
+  autoColor.checked = r.autoColor;
+
+  const offset = el("input", { class: "res-offset", type: "range",
+    min: "-100", max: "100", step: "1", value: String(r.offset) });
+  const offsetVal = el("b", {}, String(r.offset));
+
+  const preview = el("b", { class: "res-preview" }, "");
+
+  const updatePreview = () => {
+    if (!view.has) { preview.textContent = ""; return; }
+    const W = parseInt(widthIn.value || "0", 10);
+    const H = parseInt(heightIn.value || "0", 10);
+    if (!(W > 0) || !(H > 0)) { preview.textContent = ""; return; }
+    const fit = scaling.value === "fit";
+    const srcW = view.w, srcH = view.h;
+    if (fit) {
+      const s = Math.min(W / srcW, H / srcH);
+      const sw = Math.max(1, Math.round(srcW * s));
+      const sh = Math.max(1, Math.round(srcH * s));
+      const off = parseInt(offset.value || "0", 10);
+      const slack = W - sw;
+      const x = Math.round(slack * (0.5 + off / 200));
+      const fill = autoColor.checked ? "auto" : color.value;
+      preview.textContent = `${srcW}\u00d7${srcH} \u2192 ${W}\u00d7${H} \u00b7 fit ${sw}\u00d7${sh} @ ${x},${(H - sh) / 2 | 0} \u00b7 fill ${fill}`;
+    } else {
+      const s = Math.max(W / srcW, H / srcH);
+      const sw = Math.max(W, Math.round(srcW * s));
+      const sh = Math.max(H, Math.round(srcH * s));
+      preview.textContent = `${srcW}\u00d7${srcH} \u2192 ${W}\u00d7${H} \u00b7 cover ${sw}\u00d7${sh} \u00b7 center-crop`;
+    }
+  };
+
+  const applyScaling = () => {
+    const fit = scaling.value === "fit";
+    color.disabled = !fit || autoColor.checked;
+    autoColor.disabled = !fit;
+    colorRadio.disabled = !fit;
+    offset.disabled = !fit;
+    updatePreview();
+  };
+
+  widthIn.addEventListener("input", updatePreview);
+  heightIn.addEventListener("input", updatePreview);
+  scaling.addEventListener("change", applyScaling);
+  color.addEventListener("input", () => {
+    colorRadio.checked = true;
+    updatePreview();
+  });
+  autoColor.addEventListener("change", () => {
+    color.disabled = autoColor.checked;
+    updatePreview();
+  });
+  colorRadio.addEventListener("change", () => {
+    color.disabled = false;
+    updatePreview();
+  });
+  offset.addEventListener("input", () => {
+    offsetVal.textContent = offset.value;
+    updatePreview();
+  });
+
+  const fitBlock = el("fieldset", { class: "res-fit-block" },
+    el("legend", {}, "Fill (touch inside only)"),
+    el("div", { class: "res-row" },
+      el("label", {}, colorRadio, "Colour", color),
+      el("label", {}, autoColor, "Auto")),
+    el("div", { class: "res-row" },
+      el("label", {}, "Offset", offset),
+      el("b", {}, offsetVal)));
+
+  const body = el("div", { class: "resize-dialog" },
+    el("div", { class: "res-row" },
+      el("label", {}, "Width", widthIn),
+      el("label", {}, "Height", heightIn)),
+    el("label", {}, "Scaling", scaling),
+    fitBlock,
+    el("div", { class: "res-row" },
+      el("label", {}, "Result", preview)));
+
+  applyScaling();
+  updatePreview();
+
+  openDialog("Resize", body, async () => {
+    const W = parseInt(widthIn.value || "0", 10);
+    const H = parseInt(heightIn.value || "0", 10);
+    if (!Number.isFinite(W) || W < 8 || W > 16384 ||
+        !Number.isFinite(H) || H < 8 || H > 16384) {
+      dialogError("width and height must be between 8 and 16384");
+      return false;
+    }
+    try {
+      await forceSync();
+      const resp = await api("/api/resize", {
+        width: W, height: H, scaling: scaling.value,
+        color: color.value, auto_color: autoColor.checked,
+        offset: parseInt(offset.value || "0", 10),
+      });
+      r.width = W; r.height = H; r.scaling = scaling.value;
+      r.color = color.value; r.autoColor = autoColor.checked;
+      r.offset = parseInt(offset.value || "0", 10);
+      scheduleSaveUiState(0);
+      addResizeThumbs(resp);
+      await viewRefresh();
+      setStatus(`Resized to ${resp.width}\u00d7${resp.height}`);
+      return true;
+    } catch (e) {
+      dialogError(`resize failed: ${e.message}`);
+      return false;
+    }
+  }, "Resize");
+}
+
 function setGenerating(on) {
   state.generating = on;
   const btn = $("btn-generate");
@@ -2673,6 +2828,7 @@ function wireToolbar() {
   $("mask-clear").onclick = () => maskOp("clear");
   $("seg-run").onclick = () => openSegDialog();
   $("btn-upscale").onclick = () => openUpscaleDialog();
+  $("btn-resize").onclick = () => openResizeDialog();
   $("rotation").onchange = () => { onUserFieldChange("rotation"); scheduleSaveUiState(0); };
   $("zoom-in").onclick = () => zoomCenter(1.25);
   $("zoom-out").onclick = () => zoomCenter(0.8);
@@ -3086,6 +3242,13 @@ function readUiState() {
       target_width: state.upscale.targetW,
       target_height: state.upscale.targetH,
     },
+    // last-used Resize dialog settings (snake_case keys match the
+    // server's ResizeSettings model / the /api/resize body)
+    resize: {
+      width: state.resize.width, height: state.resize.height,
+      scaling: state.resize.scaling, color: state.resize.color,
+      auto_color: state.resize.autoColor, offset: state.resize.offset,
+    },
     // sidebar (control panel) width set by dragging its right border
     sidebar_width: Math.round($("controls").getBoundingClientRect().width),
   };
@@ -3177,6 +3340,16 @@ function applyUiState(st) {
     if (Number.isInteger(us.tile_overlap)) su.tileOverlap = us.tile_overlap;
     if (Number.isInteger(us.target_width)) su.targetW = us.target_width;
     if (Number.isInteger(us.target_height)) su.targetH = us.target_height;
+  }
+  // Resize dialog: same pattern, width/height 0 means "use canvas size"
+  if (st.resize && typeof st.resize === "object") {
+    const sr = state.resize, rs = st.resize;
+    if (Number.isInteger(rs.width)) sr.width = rs.width;
+    if (Number.isInteger(rs.height)) sr.height = rs.height;
+    if (rs.scaling === "cover" || rs.scaling === "fit") sr.scaling = rs.scaling;
+    if (typeof rs.color === "string") sr.color = rs.color;
+    if (typeof rs.auto_color === "boolean") sr.autoColor = rs.auto_color;
+    if (Number.isInteger(rs.offset)) sr.offset = rs.offset;
   }
 }
 
@@ -3502,6 +3675,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "r" || e.key === "R") $("mask-clear").onclick();
   else if ((e.key === "t" || e.key === "T") && $("dialog").hidden) $("seg-run").onclick(); // guarded: while a dialog is open T must not re-open / reset it
   else if ((e.key === "u" || e.key === "U") && $("dialog").hidden) $("btn-upscale").onclick(); // guarded: same for the Upscale dialog
+  else if ((e.key === "i" || e.key === "I") && $("dialog").hidden) $("btn-resize").onclick(); // guarded: same for the Resize dialog
   else if (e.key === "f" || e.key === "F") viewFit();
   // Esc aborts an in-flight rectangle first, else discards the floating
   // selection; Enter applies it (both only while no dialog is open)
