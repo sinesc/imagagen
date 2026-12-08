@@ -1,7 +1,7 @@
 """Browser tests for the styles UI (Chromium via Playwright).
 
 Covers the style dropdown rows (+ / − buttons, optgroup sorting), the
-style configuration dialog (create / edit / delete), ui-state restore,
+style configuration dialog (create / edit / clone / delete), ui-state restore,
 the styles sent on generate, and the "Session" temporary styles created
 by PNG metadata import. Uses the mock-backend server in a temp root.
 """
@@ -191,7 +191,7 @@ def test_style_manage_create_edit_delete(page, server):
     wait_until(lambda: page.evaluate(
         "document.getElementById('dialog-title').textContent") == "Style configuration")
     idx = manage_rows(page).index("Plain")
-    page.locator(".preset-manage-row").nth(idx).locator("button").nth(1).click()  # ✗
+    page.locator(".preset-manage-row").nth(idx).locator("button").nth(2).click()  # ✗
     # the list stays open after a delete; "Plain" is gone from it (4 remain)
     wait_until(lambda: page.locator(".preset-manage-name").count() == 4)
     assert "Plain" not in (root / "user" / "styles.csv").read_text("utf-8")
@@ -226,6 +226,45 @@ def test_style_rename_edits_the_existing_style(page, server):
     assert "Desert" in text and "Dunes" not in text
     # the sidebar selection points at the new name
     wait_until(lambda: page.evaluate("getStyles()") == ["Desert"])
+
+
+def test_style_clone_copies_the_style(page, server):
+    base, root = server
+    _open(page, base, root)
+    page.click("#style-manage")
+    wait_until(
+        lambda: not page.evaluate("document.getElementById('dialog').hidden"))
+    idx = manage_rows(page).index("Cinematic")
+    page.locator(".preset-manage-row").nth(idx).locator("button").nth(1).click()  # ⧉
+    wait_until(
+        lambda: page.evaluate("document.getElementById('dialog-title').textContent")
+        == "New style")
+    # prefilled from the source, with a unique name so the source survives
+    assert page.locator(".style-dialog input[type=text]").first.input_value() \
+        == "Cinematic copy"
+    assert page.locator(".style-dialog input[type=text]").nth(1).input_value() \
+        == "Photo Styles"
+    assert page.locator(".style-prompt").first.input_value() \
+        == "cinematic film still {prompt} . moody"
+    page.click("#dialog-ok")
+    wait_until(
+        lambda: page.evaluate("document.getElementById('dialog-title').textContent")
+        == "Style configuration")
+    assert manage_rows(page) == [
+        "Plain", "Dunes", "Negs", "Cinematic", "Cinematic copy",
+    ]
+    text = (root / "user" / "styles.csv").read_text("utf-8")
+    assert "Cinematic copy" in text and "Cinematic," in text  # source kept
+
+    # cloning again avoids the name the first clone took
+    idx = manage_rows(page).index("Cinematic")
+    page.locator(".preset-manage-row").nth(idx).locator("button").nth(1).click()  # ⧉
+    wait_until(
+        lambda: page.evaluate("document.getElementById('dialog-title').textContent")
+        == "New style")
+    assert page.locator(".style-dialog input[type=text]").first.input_value() \
+        == "Cinematic copy 2"
+    page.keyboard.press("Escape")
 
 
 # ---------------- generate + temporary styles ----------------

@@ -425,10 +425,24 @@ async function loadStyles() {
   schedulePromptTokens(); // a selected style's contents may have changed
 }
 
-function openStyleDialog(existing, onClose = null) {
+// clone prefill: "<name> copy" (then "copy 2", "copy 3", ...) so saving the
+// clone cannot silently overwrite the source style. Styles are identified by
+// name alone (the optgroup only groups them in the UI), so every name counts.
+function uniqueStyleName(base) {
+  const names = new Set(state.styles.map((s) => s.name.toLowerCase()));
+  if (!names.has(base.toLowerCase())) return base;
+  for (let i = 2; ; i++) {
+    const cand = `${base} ${i}`;
+    if (!names.has(cand.toLowerCase())) return cand;
+  }
+}
+
+// isClone: the fields come from `existing` but the dialog creates a NEW style
+// (no old_name, so the source is kept and the name is made unique)
+function openStyleDialog(existing, onClose = null, isClone = false) {
   const s = existing || {};
   const nameIn = el("input", { type: "text", maxlength: "120" });
-  nameIn.value = s.name || "";
+  nameIn.value = isClone ? uniqueStyleName(`${s.name} copy`) : (s.name || "");
   const groupIn = el("input", { type: "text", maxlength: "80" });
   groupIn.value = s.optgroup || "";
   const promptIn = el("textarea", { class: "style-prompt", rows: "4" });
@@ -440,7 +454,7 @@ function openStyleDialog(existing, onClose = null) {
     el("label", { title: "optgroup: groups styles in the UI dropdown (\"Session\" is reserved for imported temporary styles)" }, "Group", groupIn),
     el("label", { title: "{prompt} is replaced with the prompt so far at generation time; without it the text is appended to the prompt" }, "Prompt", promptIn),
     el("label", {}, "Negative prompt", negIn));
-  openDialog(existing ? "Edit style" : "New style", box, async () => {
+  openDialog(existing && !isClone ? "Edit style" : "New style", box, async () => {
     const name = nameIn.value.trim();
     if (!name) { dialogError("name is required"); return false; }
     const body = {
@@ -451,13 +465,14 @@ function openStyleDialog(existing, onClose = null) {
     };
     // editing an existing style: the server removes the old row when the name
     // changed, so a rename edits the style instead of adding another one
-    // (editing a "Session" temporary copies it to styles.csv under its name)
-    if (existing) body.old_name = existing.name;
+    // (editing a "Session" temporary copies it to styles.csv under its name);
+    // a clone omits old_name so the source stays
+    if (existing && !isClone) body.old_name = existing.name;
     try {
       await api("/api/styles", body);
       // the sidebar rows still hold the old name: point them at the new one
       // before the list is re-rendered, so the selection survives the rename
-      if (existing && name !== existing.name) {
+      if (existing && !isClone && name !== existing.name) {
         $("styles").querySelectorAll(".style-row .style-name").forEach((c) => {
           if (c.value === existing.name) c.value = name;
         });
@@ -510,9 +525,12 @@ function openStyleManage() {
       const nameEl = el("span", { class: "preset-manage-name" },
         s.name + (s.temporary ? " (temporary)" : ""));
       const edit = el("button", { class: "mini icon", type: "button", title: s.temporary ? "copy to styles.csv" : "edit" }, "✎");
+      const clone = el("button", { class: "mini icon", type: "button", title: "clone" }, "⧉");
       const del = el("button", { class: "mini icon", type: "button", title: s.temporary ? "drop (temporary styles are not in styles.csv)" : "delete" }, "✗");
       // saving/cancelling returns to this management list
       edit.onclick = () => { closeDialog(); openStyleDialog(s, openStyleManage); };
+      // clone: same fields, new (unique) name, source kept
+      clone.onclick = () => { closeDialog(); openStyleDialog(s, openStyleManage, true); };
       del.onclick = async () => {
         if (!confirm(`Delete style "${s.name}"?`)) return;
         try {
@@ -528,7 +546,7 @@ function openStyleManage() {
         } catch (e) { setStatus(e.message, true); return; }
         render();
       };
-      list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, del));
+      list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, clone, del));
     }
   };
   render();
