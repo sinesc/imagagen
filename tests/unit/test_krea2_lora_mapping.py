@@ -1,25 +1,48 @@
 """Key mapping for Krea 2 LoRAs (imagagen.backends.krea2.lora).
 
-The on-disk asset ``loras/krea2/rustic-ambience.safetensors`` ships the
-diffusers naming under a ``transformer.`` prefix: 256 rank-16 bf16 pairs
-over the 28 main blocks (``attn.to_q|to_k|to_v|to_gate|to_out.0``,
-``ff.gate|up|down``) and the txtfusion layerwise + refiner blocks. No
-alpha tensors (scale 1.0).
+The three supported on-disk formats are exercised with synthetic files
+(:mod:`lora_fixtures`, because real LoRAs are gitignored), each carrying
+the module coverage of its format:
+
+- **diffusers naming** (``transformer.`` prefix): 256 rank-8 bf16 pairs
+  over the 28 main blocks (``attn.to_q|to_k|to_v|to_gate|to_out.0``,
+  ``ff.gate|up|down``) and the txtfusion layerwise + refiner blocks.
+  No alpha tensors (scale 1.0).
+- **native naming** (``diffusion_model.`` prefix, module names already
+  ours): identity-mapped.
+- **flat native naming** (``lora_unet_*`` with underscores for dots):
+  additionally targets the top-level projections.
 """
 
 from collections import Counter
 
 import pytest
 import torch
+from lora_fixtures import (
+    K2_GROUPS,
+    K2_MAIN,
+    K2_TOP,
+    K2_TXTFUSION,
+    krea2_diffusers_lora,
+    krea2_flat_native_lora,
+    krea2_native_lora,
+)
 
 from imagagen.backends.krea2.lora import (
     map_base_key,
     parse_krea2_lora,
 )
 
-ROOT = "loras/krea2/rustic-ambience.safetensors"
-NATIVE_ROOT = "loras/krea2/Real3dKII1.0.safetensors"
-FLAT_ROOT = "loras/krea2/HyperspaceKII1.0.safetensors"
+MAIN_PARTS = tuple(K2_MAIN)
+TXTFUSION_PARTS = tuple(K2_TXTFUSION)
+N_TXTFUSION_BLOCKS = 2  # per group, as the fixtures generate
+
+
+def _by_module(specs):
+    by = {}
+    for s in specs:
+        by.setdefault(s.module, []).append(s)
+    return by
 
 
 class TestMapBaseKey:
@@ -80,50 +103,46 @@ class TestMapBaseKey:
 
 
 class TestParseKrea2Lora:
-    def test_real_asset(self):
-        specs = parse_krea2_lora(ROOT)
-        assert len(specs) == 256
-        # every pair: rank 16, no alpha -> scale 1.0
+    def test_diffusers_naming(self, tmp_path):
+        specs = parse_krea2_lora(
+            krea2_diffusers_lora(tmp_path / "diffusers.safetensors", rank=8))
+        assert len(specs) == 28 * 8 + 2 * N_TXTFUSION_BLOCKS * 8
+        # every pair: rank 8, no alpha -> scale 1.0
         for s in specs:
-            assert s.A.shape[0] == 16
+            assert s.A.shape[0] == 8
             assert s.A.dtype == torch.bfloat16
             assert s.B.shape[0] == s.r1 - s.r0
-            assert s.B.shape[1] == 16
+            assert s.B.shape[1] == 8
             assert s.scale == 1.0
             assert s.r0 == 0
             assert s.swap is False
-        # the expected key mix: 28 blocks * 8 targets + 16 txtfusion blocks
-        # * 8 targets, spread across the two txtfusion groups
+        # the expected key mix: 28 blocks * 8 targets + the two txtfusion
+        # groups * 2 blocks * 8 targets
         blocks = [s for s in specs if s.module.startswith("blocks.")]
         txtfusion = [s for s in specs
                      if s.module.startswith("txtfusion.")]
         assert len(blocks) == 28 * 8
-        # only the FIRST TWO blocks of each txtfusion group carry LoRAs
-        # in this asset (2 groups x 2 blocks x 8 targets)
-        assert len(txtfusion) == 2 * 2 * 8
+        assert len(txtfusion) == 2 * N_TXTFUSION_BLOCKS * 8
         # spot-check a few concrete (mapped module, rows, A/B shapes)
-        by_mod = {}
-        for s in specs:
-            by_mod.setdefault(s.module, []).append(s)
-        assert by_mod["blocks.0.attn.wq"][0].A.shape == (16, 6144)
-        assert by_mod["blocks.0.attn.wq"][0].B.shape == (6144, 16)
-        assert by_mod["blocks.0.attn.wk"][0].B.shape == (1536, 16)
-        assert by_mod["blocks.27.mlp.down"][0].A.shape == (16, 16384)
-        assert by_mod["blocks.27.mlp.down"][0].B.shape == (6144, 16)
+        by_mod = _by_module(specs)
+        assert by_mod["blocks.0.attn.wq"][0].A.shape == (8, 6144)
+        assert by_mod["blocks.0.attn.wq"][0].B.shape == (6144, 8)
+        assert by_mod["blocks.0.attn.wk"][0].B.shape == (1536, 8)
+        assert by_mod["blocks.27.mlp.down"][0].A.shape == (8, 16384)
+        assert by_mod["blocks.27.mlp.down"][0].B.shape == (6144, 8)
         lw = [s for s in txtfusion if ".layerwise_blocks." in s.module]
         rf = [s for s in txtfusion if ".refiner_blocks." in s.module]
-        assert len(lw) == 2 * 8
-        assert len(rf) == 2 * 8
+        assert len(lw) == N_TXTFUSION_BLOCKS * 8
+        assert len(rf) == N_TXTFUSION_BLOCKS * 8
         assert by_mod["txtfusion.layerwise_blocks.0.mlp.gate"][0].B.shape == \
-            (6912, 16)
+            (6912, 8)
         assert by_mod["txtfusion.refiner_blocks.0.attn.wq"][0].A.shape == \
-            (16, 2560)
+            (8, 2560)
         # all 28 main blocks x 8 targets are covered exactly once
         assert Counter(s.module for s in blocks) == Counter(
             f"blocks.{n}.{part}"
             for n in range(28)
-            for part in ("attn.wq", "attn.wk", "attn.wv", "attn.gate",
-                         "attn.wo", "mlp.gate", "mlp.up", "mlp.down")
+            for part in MAIN_PARTS
         )
 
     def test_missing_pair_raises(self, tmp_path):
@@ -138,31 +157,28 @@ class TestParseKrea2Lora:
         with pytest.raises(ValueError, match="incomplete"):
             parse_krea2_lora(p)
 
-    def test_real_native_asset(self):
-        """Real3dKII1.0 ships ComfyUI native naming (diffusion_model.
-        prefix, module names already ours): identity-mapped."""
-        specs = parse_krea2_lora(NATIVE_ROOT)
-        assert len(specs) == 256  # 28*8 main + 2*2*8 txtfusion
+    def test_native_naming_is_identity_mapped(self, tmp_path):
+        """Native naming (``diffusion_model.`` prefix, module names already
+        ours) maps to the same module names."""
+        specs = parse_krea2_lora(
+            krea2_native_lora(tmp_path / "native.safetensors", rank=1))
+        assert len(specs) == 28 * 8 + 2 * N_TXTFUSION_BLOCKS * 8
         for s in specs:
             assert s.r0 == 0
             assert s.scale == 1.0
             assert s.swap is False
             assert s.B.shape[0] > 0
             assert s.B.shape[1] == s.A.shape[0]
-        by_mod = {}
-        for s in specs:
-            by_mod.setdefault(s.module, []).append(s)
+        by_mod = _by_module(specs)
         assert Counter(s.module for s in specs) == Counter(
             f"blocks.{n}.{part}"
             for n in range(28)
-            for part in ("attn.wq", "attn.wk", "attn.wv", "attn.gate",
-                         "attn.wo", "mlp.gate", "mlp.up", "mlp.down")
+            for part in MAIN_PARTS
         ) | Counter(
             f"txtfusion.{g}.{n}.{part}"
-            for g in ("layerwise_blocks", "refiner_blocks")
-            for n in range(2)
-            for part in ("attn.wq", "attn.wk", "attn.wv", "attn.gate",
-                         "attn.wo", "mlp.gate", "mlp.up", "mlp.down")
+            for g in K2_GROUPS
+            for n in range(N_TXTFUSION_BLOCKS)
+            for part in TXTFUSION_PARTS
         )
         # native names are identity: module names match the source keys
         assert by_mod["blocks.0.attn.wq"][0].A.shape == (1, 6144)
@@ -170,12 +186,14 @@ class TestParseKrea2Lora:
         assert by_mod["txtfusion.refiner_blocks.1.mlp.down"][0].B.shape == \
             (2560, 1)
 
-    def test_real_flat_native_asset(self):
-        """HyperspaceKII1.0 ships the ComfyUI flat native naming
-        (``lora_unet_*`` with underscores for dots): rank 32, alpha 32
-        (scale 1.0), and it also targets the top-level projections."""
-        specs = parse_krea2_lora(FLAT_ROOT)
-        assert len(specs) == 28 * 8 + 2 * 2 * 8 + 8
+    def test_flat_native_naming(self, tmp_path):
+        """Flat native naming (``lora_unet_*`` with underscores for dots):
+        rank 32, alpha 32 (scale 1.0), and it also targets the top-level
+        projections."""
+        specs = parse_krea2_lora(
+            krea2_flat_native_lora(tmp_path / "flat.safetensors",
+                                   rank=32, alpha=32))
+        assert len(specs) == 28 * 8 + 2 * N_TXTFUSION_BLOCKS * 8 + len(K2_TOP)
         for s in specs:
             assert s.A.shape[0] == 32
             assert s.scale == 1.0
@@ -183,24 +201,17 @@ class TestParseKrea2Lora:
             assert s.swap is False
             assert s.B.shape[0] == s.r1 - s.r0
             assert s.B.shape[1] == 32
-        by_mod = {}
-        for s in specs:
-            by_mod.setdefault(s.module, []).append(s)
+        by_mod = _by_module(specs)
         assert Counter(s.module for s in specs) == Counter(
             f"blocks.{n}.{part}"
             for n in range(28)
-            for part in ("attn.wq", "attn.wk", "attn.wv", "attn.gate",
-                         "attn.wo", "mlp.gate", "mlp.up", "mlp.down")
+            for part in MAIN_PARTS
         ) | Counter(
             f"txtfusion.{g}.{n}.{part}"
-            for g in ("layerwise_blocks", "refiner_blocks")
-            for n in range(2)
-            for part in ("attn.wq", "attn.wk", "attn.wv", "attn.gate",
-                         "attn.wo", "mlp.gate", "mlp.up", "mlp.down")
-        ) | Counter(
-            ["first", "last.linear", "tmlp.0", "tmlp.2", "txtmlp.1",
-             "txtmlp.3", "tproj.1", "txtfusion.projector"]
-        )
+            for g in K2_GROUPS
+            for n in range(N_TXTFUSION_BLOCKS)
+            for part in TXTFUSION_PARTS
+        ) | Counter(K2_TOP.keys())
         # spot-check the flat->native conversion + A/B dims
         assert by_mod["blocks.0.attn.wq"][0].A.shape == (32, 6144)
         assert by_mod["blocks.0.attn.wk"][0].B.shape == (1536, 32)
@@ -211,8 +222,19 @@ class TestParseKrea2Lora:
         assert by_mod["txtmlp.1"][0].A.shape == (32, 2560)
         assert by_mod["txtmlp.3"][0].B.shape == (6144, 32)
         assert by_mod["tproj.1"][0].B.shape == (36864, 32)
-        assert by_mod["txtfusion.projector"][0].A.shape == (32, 12)
+        assert by_mod["txtfusion.projector"][0].A.shape == (32, 2560)
         assert by_mod["txtfusion.projector"][0].B.shape == (1, 32)
+
+    def test_flat_alpha_scales_the_delta(self, tmp_path):
+        """A flat native file whose alpha differs from the rank scales the
+        delta by alpha / rank."""
+        specs = parse_krea2_lora(
+            krea2_flat_native_lora(tmp_path / "alpha.safetensors",
+                                   rank=8, alpha=4,
+                                   main_blocks=range(1),
+                                   txtfusion_blocks=range(0)))
+        assert len(specs) == 8 + len(K2_TOP)
+        assert all(s.scale == 0.5 for s in specs)
 
     def test_flat_unknown_key_raises(self, tmp_path):
         from safetensors.torch import save_file

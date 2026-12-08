@@ -1,22 +1,22 @@
 """LoKr (Kronecker) and DoRA (weight-decompose) LoRA support for Krea 2.
 
-Covers the two on-disk formats that shipped as "unsupported" and are now
-parsed and applied as runtime deltas:
+Covers the two formats that shipped as "unsupported" and are now parsed
+and applied as runtime deltas (the parser tests build synthetic files via
+:mod:`lora_fixtures`, since real LoRAs are gitignored):
 
-- **LoKr** (ai-toolkit, ``BenchesKII1.0.safetensors``): full-matrix
-  ``lokr_w1`` + ``lokr_w2``; the weight delta is ``kron(w1, w2)``
-  (ComfyUI's LoKr ``calculate_weight``: scale 1.0 when w2 is stored
-  full). Applied as the nested grouped GEMM of ComfyUI's LoKr bypass
-  (``set_lora_kron``); the test compares against the materialized
-  ``x @ kron(w1, w2).T`` on the same weights. For the ConvRot int8
-  blocks the w1 rotation must reproduce the PLAIN-space delta.
-- **DoRA** (``HighcutKII1.0`` / ``StreamlineKII1.0``): a LoRA pair plus
-  an INPUT-axis ``dora_scale``; the effective delta is
-  ``c * (W + d) - W`` with ``c = dora_scale / ||W + d||_col``
-  (ComfyUI's ``weight_decompose``, input-axis branch). The backend
-  folds ``c`` into the delta's A columns; the test replicates the
-  reference math in fp32 and compares. ConvRot needs no de-rotation
-  (the group Hadamard rotates the norm axis and is orthogonal).
+- **LoKr** (ai-toolkit): full-matrix ``lokr_w1`` + ``lokr_w2``; the weight
+  delta is ``kron(w1, w2)`` (ComfyUI's LoKr ``calculate_weight``: scale
+  1.0 when w2 is stored full). Applied as the nested grouped GEMM of
+  ComfyUI's LoKr bypass (``set_lora_kron``); the test compares against
+  the materialized ``x @ kron(w1, w2).T`` on the same weights. For the
+  ConvRot int8 blocks the w1 rotation must reproduce the PLAIN-space
+  delta.
+- **DoRA**: a LoRA pair plus an INPUT-axis ``dora_scale``; the effective
+  delta is ``c * (W + d) - W`` with ``c = dora_scale / ||W + d||_col``
+  (ComfyUI's ``weight_decompose``, input-axis branch). The backend folds
+  ``c`` into the delta's A columns; the test replicates the reference
+  math in fp32 and compares. ConvRot needs no de-rotation (the group
+  Hadamard rotates the norm axis and is orthogonal).
 
 Rejections (named diagnosis, per the compat plan): factorized/Tucker
 LoKr, LoHa, LoKr+DoRA on one module, output-axis DoRA, GGUF files.
@@ -24,6 +24,7 @@ LoKr, LoHa, LoKr+DoRA on one module, output-axis DoRA, GGUF files.
 
 import pytest
 import torch
+from lora_fixtures import krea2_dora_lora, krea2_lokr_lora
 from safetensors.torch import save_file
 from torch import nn
 
@@ -36,8 +37,17 @@ from imagagen.backends.krea2.transformer import (
 )
 from imagagen.gguf_ops import quant_dtype_scope
 
-BENCHES = "loras/krea2/BenchesKII1.0.safetensors"
-HIGHCUT = "loras/krea2/HighcutKII1.0.safetensors"
+#: the modules the synthetic LoKr/DoRA fixtures cover: main-block attention
+#: and MLP (incl. the wide down projection) plus a txtfusion target
+LOKR_MODULES = [
+    "blocks.0.attn.wq", "blocks.0.attn.wk", "blocks.0.mlp.gate",
+    "blocks.0.mlp.down", "blocks.27.mlp.up",
+    "txtfusion.layerwise_blocks.0.mlp.down",
+]
+DORA_MODULES = [
+    "blocks.0.attn.wq", "blocks.0.attn.wk", "blocks.0.mlp.down",
+    "txtfusion.layerwise_blocks.0.mlp.down",
+]
 
 
 def _int8_module(in_f: int, out_f: int, group: int | None, seed: int):
@@ -181,9 +191,10 @@ class TestParser:
         save_file({k: t.to(torch.bfloat16) for k, t in tensors.items()}, str(p))
         return p
 
-    def test_real_lokr_asset(self):
-        specs = parse_krea2_lora(BENCHES)
-        assert len(specs) == 256
+    def test_lokr_asset(self, tmp_path):
+        specs = parse_krea2_lora(
+            krea2_lokr_lora(tmp_path / "lokr.safetensors", LOKR_MODULES))
+        assert len(specs) == len(LOKR_MODULES)
         assert all(s.kron is not None and s.dora_scale is None for s in specs)
         by = {s.module: s for s in specs}
         assert by["blocks.0.attn.wq"].kron[0].shape == (8, 8)
@@ -192,13 +203,18 @@ class TestParser:
         assert by["blocks.0.mlp.gate"].kron[1].shape == (2048, 768)
         assert by["blocks.0.mlp.down"].kron[1].shape == (768, 2048)
         assert by["txtfusion.layerwise_blocks.0.mlp.down"].kron[1].shape == (320, 864)
+        # the delta covers the whole module weight
+        assert all(s.r0 == 0 and s.kron[0].shape[0] * s.kron[1].shape[0]
+                   == s.r1 - s.r0 for s in specs)
         # ComfyUI: scale 1.0 for full-matrix LoKr (the sentinel alpha is
         # ignored because lokr_w2 is stored full)
         assert all(s.scale == 1.0 for s in specs)
 
-    def test_real_dora_assets(self):
-        specs = parse_krea2_lora(HIGHCUT)
-        assert len(specs) == 256
+    def test_dora_asset(self, tmp_path):
+        specs = parse_krea2_lora(
+            krea2_dora_lora(tmp_path / "dora.safetensors", DORA_MODULES,
+                            rank=32, alpha=16))
+        assert len(specs) == len(DORA_MODULES)
         assert all(s.dora_scale is not None and s.kron is None for s in specs)
         by = {s.module: s for s in specs}
         # dora_scale is the INPUT axis: wk is 1536x6144 -> 6144 values

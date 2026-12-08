@@ -4,22 +4,21 @@ The mapping table is the port of Forge's ``flux_to_diffusers`` (reference
 checkout), adapted to our module paths: representative double/single/global
 keys -> expected (module, row slice); the trailing-``.0`` normalization;
 and unknown keys raising with the key listed (the all-or-nothing apply
-surfaces them to the job as a clear error).
+surfaces them to the job as a clear error). The parse test runs on a
+synthetic file (see :mod:`lora_fixtures`) because real LoRAs are
+gitignored.
 """
 
 from collections import Counter
-from pathlib import Path
 
 import pytest
 import torch
+from lora_fixtures import flux_standard_lora
 from safetensors.torch import save_file
 
 from imagagen.flux_lora import H, M, alpha_key, lora_key, map_base_key, parse_lora
 
 D = H  # 3072
-
-METALSUIT = Path(__file__).resolve().parents[2] / \
-    "loras/flux/MetalSuitFlux1.0.safetensors"
 
 
 class TestDoubleBlocks:
@@ -172,12 +171,12 @@ class TestUnknownKeys:
             map_base_key("bogus")
 
 
-class TestParseMetalSuit:
-    """The shipped test LoRA: standard Flux LoRA, rank 16, no alpha."""
+class TestParseStandardLora:
+    """A synthetic standard Flux LoRA: rank 16, no alpha, the 19 double
+    blocks' attention projections and the 38 single blocks' linear1 q/k/v."""
 
-    def test_pairs_all_mapped_rank16_scale1(self):
-        assert METALSUIT.is_file(), f"test asset missing: {METALSUIT}"
-        specs = parse_lora(METALSUIT)
+    def test_pairs_all_mapped_rank16_scale1(self, tmp_path):
+        specs = parse_lora(flux_standard_lora(tmp_path / "flux.safetensors"))
         assert len(specs) == 266  # 152 double-block + 114 single-block pairs
         for s in specs:
             assert s.A.shape[0] == 16  # rank 16
@@ -185,8 +184,8 @@ class TestParseMetalSuit:
             assert s.B.shape[0] == s.r1 - s.r0
             assert s.B.shape[1] == s.A.shape[0]
 
-    def test_module_coverage(self):
-        specs = parse_lora(METALSUIT)
+    def test_module_coverage(self, tmp_path):
+        specs = parse_lora(flux_standard_lora(tmp_path / "flux.safetensors"))
         mods = Counter(s.module for s in specs)
         # 4 unique double-block modules per block (img/txt qkv + proj)
         assert sum(1 for m in mods if m.startswith("double_blocks")) == 19 * 4

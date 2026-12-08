@@ -1,16 +1,17 @@
 """Live Flux LoRA smoke test (GPU).
 
-Mirrors dev/smoke_sdxl_lora.py for the flux model family, using the real
-LoRA in ``loras/flux/`` (standard ComfyUI/SimpleTrainer Flux LoRA, rank
-16, no alpha tensors):
+Mirrors dev/smoke_sdxl_lora.py for the flux model family, using the first
+real LoRA in ``loras/flux/`` (standard ComfyUI/SimpleTrainer Flux LoRA;
+the script skips when the gitignored loras/ tree has none):
 
   1. baseline (no LoRA)
-  2. MetalSuit @ 1.0   -> must differ from baseline (deltas are active),
+  1. baseline (no LoRA)
+  2. the LoRA @ 1.0   -> must differ from baseline (deltas are active),
                           output must be valid (no NaN, not uniform)
-  3. MetalSuit @ 1.0 again -> identical to (2) (deterministic seed; the
+  3. the LoRA @ 1.0 again -> identical to (2) (deterministic seed; the
                              unchanged set is served from the parse cache
                              and the deltas are already installed)
-  4. MetalSuit @ 0.0   -> identical to baseline (zero-weight LoRA installs
+  4. the LoRA @ 0.0   -> identical to baseline (zero-weight LoRA installs
                           no deltas)
   5. no LoRA again     -> deltas cleared, identical to baseline
 
@@ -36,7 +37,7 @@ from imagagen.config import load_config  # noqa: E402
 from imagagen.gguf_ops import GgufLinear  # noqa: E402
 from imagagen.models import ModelRegistry, list_loras  # noqa: E402
 
-LORA = "MetalSuitFlux1.0"
+LORA: str | None = None  # the first LoRA found in loras/flux/ (gitignored)
 
 
 def delta_report(backend):
@@ -54,10 +55,15 @@ def delta_report(backend):
 
 
 def main(gpu: int | None) -> None:
+    global LORA
     cfg = load_config(ROOT)
     found = list_loras(cfg, family="flux")
     print("flux loras:", found, flush=True)
-    assert LORA in found, f"expected {LORA!r} in loras/flux/, got {found!r}"
+    if not found:
+        print("no LoRA in loras/flux/ (gitignored) - this smoke needs a "
+              "real LoRA, skipping", flush=True)
+        return
+    LORA = found[0]
 
     reg = ModelRegistry(cfg, gpus=[gpu])
     info = next(m for m in reg.models if m.family == "flux")

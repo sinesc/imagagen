@@ -1,10 +1,11 @@
 """Live SDXL LoRA smoke test (GPU).
 
-Verifies the backend's adapter plumbing end to end, using the real LoRA in
-``loras/sdxl/`` (A1111/Kohya on-disk format) plus one fabricated rank-4
-LoRA ("beta") written to a temp dir:
+Verifies the backend's adapter plumbing end to end, using the first real
+LoRA in ``loras/sdxl/`` (A1111/Kohya on-disk format; the script skips when
+the gitignored loras/ tree has none) plus one fabricated rank-4 LoRA
+("beta") written to a temp dir:
 
-  0. discovery: the project's loras/ must list the real LoRA
+  0. discovery: the project's loras/ must list a LoRA
   1. baseline (no LoRA)
   2. real LoRA @ 1.0      -> must differ from baseline (adapter is active)
   3. real LoRA @ 1.0 again-> identical to (2) (deterministic seed; the
@@ -54,8 +55,8 @@ def fabricate_lora(unet, seed: int, path: Path, rank: int = 4) -> None:
     Emitted in the *diffusers-native* format (``unet.<module>`` prefix,
     PEFT ``lora_A``/``lora_B``) rather than the A1111/Kohya on-disk format:
     the module paths are the real UNet's, so the targets are guaranteed to
-    be found, and the A1111-conversion path is already exercised by the real
-    FuturisticXL LoRA. This one is purely a second adapter for the merge test.
+    be found (the A1111/Kohya conversion path is covered by the unit
+    tests). This one is purely a second adapter for the merge test.
     """
     g = torch.Generator().manual_seed(seed)
     sd = {}
@@ -83,11 +84,13 @@ def main(gpu: int | None) -> None:
     cfg = dataclasses.replace(load_config(ROOT), root=tmp)
 
     # 0. discovery (against the *project* loras/, not the temp copy)
-    found = list_loras(dataclasses.replace(cfg, root=ROOT))
+    found = list_loras(dataclasses.replace(cfg, root=ROOT), family="sdxl")
     print("project loras:", found, flush=True)
-    assert any("FuturisticXL" in n for n in found), (
-        f"expected the copied-in LoRA in loras/sdxl/, got {found!r}"
-    )
+    if not found:
+        print("no LoRA in loras/sdxl/ (gitignored) - this smoke needs a "
+              "real LoRA, skipping", flush=True)
+        return
+    lora_a = found[0]
     store = ConfigStore(cfg, lambda: [])
     assert store.entries() == []  # empty user/model-configs dir in the temp root
 
@@ -99,7 +102,6 @@ def main(gpu: int | None) -> None:
     print(f"loaded in {time.time() - t0:.1f}s", flush=True)
 
     fabricate_lora(backend.pipe.unet, 11, cfg.loras_dir / "sdxl" / "beta.safetensors")
-    lora_a = "FuturisticXL"
 
     def gen(loras):
         req = GenerateRequest(prompt="a blue cube on a table", width=512,
@@ -129,7 +131,7 @@ def main(gpu: int | None) -> None:
     d = diff(a0, base)
     print(f"  mean abs diff vs baseline: {d:.2f}")
     assert d == 0, f"zero-weight LoRA should not change the image (diff={d:.2f})"
-    print("\n[5] FuturisticXL @ 1.0 + beta @ 1.0 (expect different from both)",
+    print(f"\n[5] {lora_a} @ 1.0 + beta @ 1.0 (expect different from both)",
           flush=True)
     ab = gen([(lora_a, 1.0), ("beta", 1.0)])
     d1, d2 = diff(ab, a1), diff(ab, base)

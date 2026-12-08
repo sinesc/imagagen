@@ -5,8 +5,9 @@ the registry (alongside the GGUF one, which keeps working) and:
 
   1. asserts ``supports_distilled`` (dev files = True, schnell = False)
   2. generates one 512x512 / 10-step baseline image (fixed seed/prompt)
-  3. applies the flux LoRA and regenerates (the runtime deltas must be
-     active on every QuantLinear format)
+  3. applies the flux LoRA (when one is present in the gitignored
+     loras/flux/) and regenerates (the runtime deltas must be active on
+     every QuantLinear format)
   4. generates one 1024x1280 / 20-step image with the schnell FP8
      checkpoint (the large-size case from status.txt: the FP8 transformer
      is ~11.1 GiB and does not share the 16 GB card with the T5-XXL text
@@ -40,7 +41,7 @@ from imagagen.backends import GenerateRequest  # noqa: E402
 from imagagen.config import load_config  # noqa: E402
 from imagagen.models import ModelRegistry, list_loras  # noqa: E402
 
-LORA = "MetalSuitFlux1.0"
+LORA: str | None = None  # the first LoRA found in loras/flux/ (gitignored)
 PROMPT = "a bird on a branch, forest"
 SEED = 42
 OUT_DIR = Path(__file__).resolve().parent / "smoke_flux_safetensors"
@@ -69,13 +70,20 @@ def gen(backend, loras=(), width=512, height=512, steps=10):
 
 
 def main(gpu: int | None) -> None:
+    global LORA
     # The text encoders run on the GPU (the default text_encoder_device):
     # for the NF4 checkpoints they co-reside with the transformer, for the
     # FP8 ones the backend parks them on the CPU and swaps the transformer
     # out while they run (Forge's unet/encoder swap).
     cfg = load_config(ROOT)
     found = list_loras(cfg, family="flux")
-    assert LORA in found, f"expected {LORA!r} in loras/flux/, got {found!r}"
+    print("flux loras:", found, flush=True)
+    if found:
+        LORA = found[0]
+    else:
+        # loras/ is gitignored; the baselines still run without a LoRA
+        LORA = None
+        print("no LoRA in loras/flux/ - skipping the LoRA steps", flush=True)
 
     reg = ModelRegistry(cfg, gpus=[gpu])
     OUT_DIR.mkdir(exist_ok=True)
@@ -105,13 +113,14 @@ def main(gpu: int | None) -> None:
         assert not np.isnan(img.astype(float)).any(), f"{name}: NaN in baseline"
         assert img.std() > 10, f"{name}: baseline looks uniform (std={img.std():.1f})"
 
-        print(f"  {LORA} @ 1.0 (expect visibly different)", flush=True)
-        lora_img, lora_dt = gen(backend, loras=[(LORA, 1.0)])
-        Image.fromarray(lora_img).save(OUT_DIR / f"{name}.lora.png")
-        d = diff(lora_img, img)
-        print(f"  LoRA mean abs diff vs baseline: {d:.2f} "
-              f"({lora_dt / base_dt:.2f}x baseline time)", flush=True)
-        assert d > 1, f"{name}: LoRA had no visible effect (diff={d:.2f})"
+        if LORA:
+            print(f"  {LORA} @ 1.0 (expect visibly different)", flush=True)
+            lora_img, lora_dt = gen(backend, loras=[(LORA, 1.0)])
+            Image.fromarray(lora_img).save(OUT_DIR / f"{name}.lora.png")
+            d = diff(lora_img, img)
+            print(f"  LoRA mean abs diff vs baseline: {d:.2f} "
+                  f"({lora_dt / base_dt:.2f}x baseline time)", flush=True)
+            assert d > 1, f"{name}: LoRA had no visible effect (diff={d:.2f})"
 
         if name == "flux1SchnellFP811GBKijai":
             # the large-size case: transformer swap + untiled decode at

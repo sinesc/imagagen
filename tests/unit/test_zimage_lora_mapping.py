@@ -1,22 +1,27 @@
 """Key mapping for Z-Image LoRAs (imagagen.backends.zimage.lora).
 
-Two on-disk formats are tested:
-- the *official naming* asset ``loras/zimage/ZIT-shine.
-  safetensors`` (rank 32, 30 main blocks, ``to_q``/``to_k``/``to_v`` pairs,
-  no alpha tensors): our transformer fuses q/k/v into one ``qkv`` GEMM, so
-  each of those keys maps to a row slice of the fused weight;
-- the *export naming* asset ``loras/zimage/lora_3784692__zit1.safetensors``
-  (rank 64): verbatim fused module paths (``attention.qkv``),
-  ``lora_down``/``lora_up`` pairs over ALL blocks (main, refiners,
-  embedders, final layer) plus raw additive ``.diff`` (weight) / ``.diff_b``
-  (bias) deltas for the RMSNorm scales and biases.
+The two supported on-disk formats are exercised with synthetic files
+(:mod:`lora_fixtures`, because real LoRAs are gitignored):
+- the *official naming* format (rank 8 here, 30 main blocks,
+  ``to_q``/``to_k``/``to_v`` pairs, no alpha tensors): our transformer
+  fuses q/k/v into one ``qkv`` GEMM, so each of those keys maps to a row
+  slice of the fused weight;
+- the *export naming* format: verbatim fused module paths
+  (``attention.qkv``), ``lora_down``/``lora_up`` pairs over ALL blocks
+  (main, refiners, embedders, final layer) plus raw additive ``.diff``
+  (weight) / ``.diff_b`` (bias) deltas for the RMSNorm scales and biases.
 """
 
 from collections import Counter
-from pathlib import Path
 
 import pytest
 import torch
+from lora_fixtures import (
+    ZI_EXPORT_GLOBALS,
+    ZI_EXPORT_PARAMS,
+    zimage_export_lora,
+    zimage_official_lora,
+)
 from safetensors.torch import save_file
 
 from imagagen.backends.zimage.lora import (
@@ -29,9 +34,22 @@ from imagagen.backends.zimage.lora import (
     parse_zimage_lora,
 )
 
-ROOT = Path(__file__).resolve().parents[2] / "loras" / "zimage"
-OFFICIAL = ROOT / "ZIT-shine.safetensors"
-EXPORT = ROOT / "lora_3784692__zit1.safetensors"
+N_LAYERS = 30
+N_REFINERS = 2
+
+
+def _expected_deltas(attr: str | None = None) -> int:
+    """How many ``.diff``/``.diff_b`` deltas the synthetic export fixture
+    writes (per-templates expand over the main blocks or the refiners)."""
+    total = 0
+    for template, (kind, _shape) in ZI_EXPORT_PARAMS.items():
+        if attr is not None and kind != attr:
+            continue
+        if "{n}" not in template:
+            total += 1
+        else:
+            total += N_LAYERS if template.startswith("layers.") else N_REFINERS
+    return total
 
 
 class TestMapBaseKey:
@@ -101,23 +119,24 @@ class TestMapBaseKey:
 
 
 class TestParseOfficialLora:
-    """The official-naming asset: rank 32, no alpha, no direct deltas."""
+    """The official naming format: rank 8, no alpha, no direct deltas."""
 
-    def test_pairs_all_mapped_rank32_scale1(self):
-        assert OFFICIAL.is_file(), f"test asset missing: {OFFICIAL}"
-        specs, deltas = parse_zimage_lora(OFFICIAL)
+    def test_pairs_all_mapped_rank8_scale1(self, tmp_path):
+        specs, deltas = parse_zimage_lora(
+            zimage_official_lora(tmp_path / "official.safetensors", rank=8))
         # 30 main blocks x 8 mappable pairs (q/k/v/out + w1/w2/w3 + adaLN)
-        assert len(specs) == 30 * 8
+        assert len(specs) == N_LAYERS * 8
         assert deltas == []
         for s in specs:
-            assert s.A.shape[0] == 32  # rank 32
+            assert s.A.shape[0] == 8  # rank 8
             assert s.scale == pytest.approx(1.0)  # no .alpha tensors
             assert s.B.shape[0] == s.r1 - s.r0
             assert s.B.shape[1] == s.A.shape[0]
             assert not s.swap
 
-    def test_module_coverage(self):
-        specs, _ = parse_zimage_lora(OFFICIAL)
+    def test_module_coverage(self, tmp_path):
+        specs, _ = parse_zimage_lora(
+            zimage_official_lora(tmp_path / "official.safetensors", rank=8))
         mods = Counter(s.module for s in specs)
         # per block: one qkv (3 slices), one out, w1/w2/w3, adaLN
         assert sum(1 for m in mods if ".attention.qkv" in m) == 30
@@ -130,38 +149,53 @@ class TestParseOfficialLora:
 
 
 class TestParseExportLora:
-    """The export-naming asset: fused paths, lora_down/up, .diff/.diff_b."""
+    """The export naming format: fused paths, lora_down/up, .diff/.diff_b."""
 
-    def test_every_key_is_consumed(self):
-        assert EXPORT.is_file(), f"test asset missing: {EXPORT}"
-        specs, deltas = parse_zimage_lora(EXPORT)
-        # 208 A/B pairs: 30 main blocks x 6 (qkv/out/w1/w2/w3/adaLN) +
-        # refiners (5 context x 2 + 6 noise x 2) + final (2) + embedders (4)
-        assert len(specs) == 208
-        # 243 direct deltas: 210 weight (.diff: 7/block x 30 main +
-        # 6 x 2 refiners + the cap RMSNorm) + 33 bias (.diff_b)
-        assert len(deltas) == 243
-        assert sum(1 for d in deltas if d.attr == "weight") == 205
-        assert sum(1 for d in deltas if d.attr == "bias") == 38
+    def test_every_key_is_consumed(self, tmp_path):
+        specs, deltas = parse_zimage_lora(
+            zimage_export_lora(tmp_path / "export.safetensors", rank=8,
+                               n_layers=N_LAYERS, n_refiners=N_REFINERS))
+        # A/B pairs: 30 main blocks x 6 (qkv/out/w1/w2/w3/adaLN) +
+        # refiners (2 context x 5 + 2 noise x 6) + the 6 globals
+        assert len(specs) == N_LAYERS * 6 + N_REFINERS * 5 + N_REFINERS * 6 \
+            + len(ZI_EXPORT_GLOBALS)
+        # direct deltas: the block norms (.diff) + the adaLN/embedder/final
+        # biases (.diff_b)
+        assert len(deltas) == _expected_deltas()
+        assert sum(1 for d in deltas if d.attr == "weight") == \
+            _expected_deltas("weight")
+        assert sum(1 for d in deltas if d.attr == "bias") == \
+            _expected_deltas("bias")
         for s in specs:
-            assert s.A.shape[0] == 64  # rank 64
+            assert s.A.shape[0] == 8  # rank 8
             assert s.scale == pytest.approx(1.0)
             assert s.B.shape[0] == s.r1 - s.r0
             assert s.B.shape[1] == s.A.shape[0]
         for d in deltas:
             assert d.attr in ("weight", "bias")
 
-    def test_pair_targets(self):
-        specs, _ = parse_zimage_lora(EXPORT)
+    def test_pair_targets(self, tmp_path):
+        specs, _ = parse_zimage_lora(
+            zimage_export_lora(tmp_path / "export.safetensors", rank=8,
+                               n_layers=N_LAYERS, n_refiners=N_REFINERS))
         qkv = [s for s in specs if s.module.endswith(".attention.qkv")]
-        assert len(qkv) == 34  # 30 main + 4 refiner blocks
+        assert len(qkv) == N_LAYERS + 2 * N_REFINERS
         assert all((s.r0, s.r1) == (0, 3 * DIM) for s in qkv)
         final = [s for s in specs if s.module == "final_layer.linear"]
         assert [(s.r0, s.r1) for s in final] == [(0, OUT)]
         assert all(s.B.shape[0] == s.r1 - s.r0 for s in specs)
+        # the globals map to their own widths
+        by = {s.module: s for s in specs}
+        assert (by["x_embedder"].r0, by["x_embedder"].r1) == (0, DIM)
+        assert (by["cap_embedder.1"].r0, by["cap_embedder.1"].r1) == (0, DIM)
+        assert (by["t_embedder.mlp.0"].r0, by["t_embedder.mlp.0"].r1) == \
+            (0, THID)
+        assert (by["final_layer.adaLN_modulation.1"].r1) == DIM
 
-    def test_direct_delta_targets(self):
-        _, deltas = parse_zimage_lora(EXPORT)
+    def test_direct_delta_targets(self, tmp_path):
+        _, deltas = parse_zimage_lora(
+            zimage_export_lora(tmp_path / "export.safetensors", rank=8,
+                               n_layers=N_LAYERS, n_refiners=N_REFINERS))
         by = {(d.module, d.attr) for d in deltas}
         # the block norms (weight deltas) and biases
         assert ("layers.0.attention.q_norm", "weight") in by
