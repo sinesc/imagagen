@@ -9,27 +9,27 @@
   <div id="layout">
     <aside id="controls">
       <div class="row bottom-row">
-        <label for="" title="preset: applies the checked settings of the selected preset on select">Preset
+        <label for="" title="Preset: applies the checked settings of the selected preset">Preset
           <span id="preset"></span>
         </label>
-        <button id="preset-manage" class="mini icon" title="create/edit/delete setting presets">⚙</button>
+        <button id="preset-manage" class="mini icon" title="Create/edit/delete setting presets">⚙</button>
       </div>
       <div class="row model-row">
         <label for="">Model
           <span id="model"></span>
         </label>
-        <span class="mini-btns" title="model configurations">
-          <button id="cfg-create" class="mini icon" title="create a new model configuration (copy of the selected one)">+</button>
-          <button id="cfg-edit" class="mini icon" title="edit the selected model configuration">✎</button>
-          <button id="cfg-delete" class="mini icon" title="delete the selected model configuration (in-memory defaults cannot be deleted)">✗</button>
+        <span class="mini-btns" title="Model configurations">
+          <button id="cfg-create" class="mini icon" title="Create a new model configuration (copy of the selected one)">+</button>
+          <button id="cfg-edit" class="mini icon" title="Edit the selected model configuration">✎</button>
+          <button id="cfg-delete" class="mini icon" title="Delete the selected model configuration (built-in defaults cannot be deleted)">✗</button>
         </span>
       </div>
       <div class="row">
-        <label class="cfg-slot" for="" title="-1 = use the model default (the configuration's value, then the model built-in)">CFG <input id="cfg" type="number" value="-1" min="-1" step="0.1"></label>
-        <label class="steps-slot" for="" title="-1 = use the model default (the configuration's value, then the model built-in)">Steps <input id="steps" type="number" value="-1" min="-1" max="150"></label>
+        <label class="cfg-slot" for="" title="-1 = model default (configuration value, then model built-in)">CFG <input id="cfg" type="number" value="-1" min="-1" step="0.1"></label>
+        <label class="steps-slot" for="" title="-1 = model default (configuration value, then model built-in)">Steps <input id="steps" type="number" value="-1" min="-1" max="150"></label>
         <label class="seed-slot" for="">Seed <input id="seed" type="number" value="-1" title="-1 = random"></label>
-        <button id="seed-reset" class="mini icon" title="reset the seed to -1 (a new random seed for every image)">↺</button>
-        <button id="seed-from-image" class="mini icon" title="copy the seed of the currently selected image into the seed field">⚄</button>
+        <button id="seed-reset" class="mini icon" title="Reset the seed to -1 (random seed per image)">↺</button>
+        <button id="seed-from-image" class="mini icon" title="Copy the selected image's seed into the seed field">⚄</button>
       </div>
       <div class="row">
         <label for="">Sampler <select id="sampler"><option value="">Model default</option></select></label>
@@ -44,35 +44,35 @@
              input marks the whole label :disabled (Chromium) and blocks clicks
              on the subtree (Playwright).
              -->
-        <label for="" title="LoRAs (loras/<model-type>/) are used in addition to the model configuration's LoRAs, which are always prepended">LoRAs
+        <label for="" title="LoRAs (loras/<model-type>/), appended after the model configuration's LoRAs">LoRAs
           <span class="loras">
             <span id="loras" class="lora-list"></span>
             <span class="mini-btns">
-              <button id="lora-add" type="button" class="mini" title="add a LoRA">+ LoRA</button>
-              <button id="lora-manage" class="mini icon" title="LoRA configuration (edit the settings of available LoRAs)">⚙</button>
+              <button id="lora-add" type="button" class="mini" title="Add a LoRA">+ LoRA</button>
+              <button id="lora-manage" class="mini icon" title="Edit the settings of available LoRAs">⚙</button>
             </span>
           </span>
         </label>
       </div>
       <div class="row">
-        <label for="" title="Styles (styles.csv), applied to the prompt in list order before generation: a style's {prompt} placeholder is replaced by the prompt so far, otherwise the style text is appended">Styles
+        <label for="" title="Styles (styles.csv), applied in list order: {prompt} is replaced by the prompt so far, otherwise the style text is appended">Styles
           <span class="styles">
             <span id="styles" class="style-list"></span>
             <span class="mini-btns">
-              <button id="style-add" type="button" class="mini" title="add a style">+ Style</button>
-              <button id="style-manage" class="mini icon" title="style configuration (create / edit / delete styles in styles.csv)">⚙</button>
+              <button id="style-add" type="button" class="mini" title="Add a style">+ Style</button>
+              <button id="style-manage" class="mini icon" title="Create/edit/delete styles in styles.csv">⚙</button>
             </span>
           </span>
         </label>
       </div>
       <div class="row dims-row">
-        <label class="dims" for="" title="-1 = auto: mask bounding box, scaled by Scale, rounded up to a multiple of 16 and raised to a 1024 min side (AR preserved; Inpaint/Outpaint only)">Width <input id="width" type="number" value="1024" min="64" max="4096" step="8"></label>
-        <button id="swap-dims" type="button" class="mini icon" title="swap width and height">↔</button>
-        <label class="dims" for="" title="-1 = auto: mask bounding box, scaled by Scale, rounded up to a multiple of 16 and raised to a 1024 min side (AR preserved; Inpaint/Outpaint only)">Height <input id="height" type="number" value="1024" min="64" max="4096" step="8"></label>
-        <label class="trio" for="" title="scale the generation size (user-specified or mask-derived) before rounding up to a multiple of 16; auto-computed (-1) sizes are additionally raised to a 1024 min side with the other dimension scaled to keep the aspect ratio (Inpaint/Outpaint only)">Scale
+        <label class="dims" for="" title="-1 = auto from the mask bounding box, scaled by Scale, rounded up to a multiple of 16 with a 1024 min side (AR preserved; Inpaint/Outpaint only)">Width <input id="width" type="number" value="1024" min="64" max="4096" step="8"></label>
+        <button id="swap-dims" type="button" class="mini icon" title="Swap width and height">↔</button>
+        <label class="dims" for="" title="-1 = auto from the mask bounding box, scaled by Scale, rounded up to a multiple of 16 with a 1024 min side (AR preserved; Inpaint/Outpaint only)">Height <input id="height" type="number" value="1024" min="64" max="4096" step="8"></label>
+        <label class="trio" for="" title="Scale the generation size before rounding up to a multiple of 16; auto (-1) sizes get a 1024 min side with the aspect ratio preserved (Inpaint/Outpaint only)">Scale
           <input id="oversample" type="number" value="1" min="0.1" max="4" step="0.05" disabled>
         </label>
-        <label class="trio" for="" title="rotate the source before generating and counter-rotate the result: the model always sees upright content (+ = clockwise); ±45°/±135° extend the generation size so the rotated image fits">Rotate
+        <label class="trio" for="" title="Rotate the source before generating and counter-rotate the result (+ = clockwise); ±45°/±135° extend the generation size so the rotated image fits">Rotate
           <select id="rotation">
             <option value="-180">-180°</option>
             <option value="-135">-135°</option>
@@ -88,7 +88,7 @@
         <label class="trio" for="">Batch <input id="batch" type="number" value="1" min="1" max="32"></label>
       </div>
       <div class="row">
-        <label class="mode-label" for="" title="Generate: new image — Inpaint: regenerate the masked area — Outpaint: regenerate the whole image (img2img/outpaint), masked content protected">
+        <label class="mode-label" for="" title="Generate: new image — Inpaint: regenerate the masked area — Outpaint: regenerate the whole image, masked content protected">
           Mode
           <select id="mode">
             <option value="generate">Generate</option>
@@ -96,16 +96,16 @@
             <option value="inpaint_not_masked">Outpaint</option>
           </select>
         </label>
-        <label title="context padding around the masked area, canvas px per side (Inpaint only)" for="">Mask pad
+        <label title="Context padding around the masked area, canvas px per side (Inpaint only)" for="">Mask pad
           <input id="mask-padding" type="number" value="8" min="0" max="2048" step="8" disabled>
         </label>
-        <label title="denoising strength (inpaint modes only)" for="">Denoise
+        <label title="Denoising strength (Inpaint modes only)" for="">Denoise
           <input id="denoise" type="number" value="1" min="0" max="1" step="0.01" disabled>
         </label>
       </div>
       <div class="row actions">
         <button id="btn-generate" class="primary" title="Generate image (Ctrl+G)">Generate</button>
-        <button id="btn-save" title="Save current canvas image (Ctrl+S)">Save</button>
+        <button id="btn-save" title="Save the current image (Ctrl+S)">Save</button>
       </div>
       <div id="progress-wrap">
         <div id="progress-bar"><div id="progress-fill"></div><div id="progress-label" class="muted"></div></div>
@@ -113,45 +113,45 @@
       <div id="thumbs" hidden></div>
     </aside>
 
-    <div id="sidebar-resizer" title="drag to resize the sidebar"></div>
+    <div id="sidebar-resizer" title="Drag to resize the sidebar"></div>
 
     <main id="stage">
       <div id="prompts">
         <label for="">
           <span class="prompt-head">
             <span>Prompt</span>
-            <span id="prompt-tokens" class="muted" title="CLIP tokens of the prompt with selected styles applied (75 per window); a prompt longer than one window is split across several"></span>
+            <span id="prompt-tokens" class="muted" title="CLIP tokens of the prompt incl. styles (75 per window; longer prompts are split across windows)"></span>
           </span>
           <textarea id="prompt" placeholder="Enter a prompt or drag a previously generated image here. Everything after # on a line is ignored."></textarea>
         </label>
         <div class="negative-row">
           <textarea id="negative" placeholder="Negative prompt"></textarea>
           <button id="btn-save-params" class="mini"
-            title="save the current UI settings as a .json parameters file (same format as Shift+click on Save)">JSON</button>
+            title="Save the current UI settings as a .json parameters file">JSON</button>
         </div>
-        <div id="ref-sections" class="hidden" title="prompt tags the reference image and the selected LoRAs inject into the prompt (click to switch a tag off/on)"></div>
+        <div id="ref-sections" class="hidden" title="Prompt tags injected by the reference image and the selected LoRAs (click to toggle a tag)"></div>
       </div>
       <div id="toolbar">
-        <button id="tool-brush" class="tool active mini" title="draw tool (D); hold ctrl to pick the canvas colour at the cursor; with a floating selection active, shift draws as an eraser"><u>D</u>raw</button>
-        <label class="slab" for="" title="brush colour (mask strokes ignore it)">
+        <button id="tool-brush" class="tool active mini" title="Draw tool (D); Ctrl picks the colour at the cursor; Shift erases inside a floating selection"><u>D</u>raw</button>
+        <label class="slab" for="" title="Brush colour (mask strokes ignore it)">
           <input id="brush-color" type="color" value="#ffffff">
         </label>
         <span class="sep"></span>
-        <button id="tool-smudge" class="tool mini" title="smudge tool (S); drag to smear/blur (smudge is sequential: each stamp drags the pixels the previous one moved)"><u>S</u>mudge</button>
-        <button id="tool-clone" class="tool mini" title="clone tool (C); ctrl-click to pick the source, hold shift to drag it around, then drag to copy (with a floating selection active it samples that selection)"><u>C</u>lone</button>
-        <button id="tool-mask" class="tool mini" title="mask tool (M); draw with shift held to erase"><u>M</u>ask</button>
+        <button id="tool-smudge" class="tool mini" title="Smudge tool (S); drag to smear/blur (each stamp drags the pixels the previous one moved)"><u>S</u>mudge</button>
+        <button id="tool-clone" class="tool mini" title="Clone tool (C); Ctrl-click picks the source, Shift drags it, then drag to copy"><u>C</u>lone</button>
+        <button id="tool-mask" class="tool mini" title="Mask tool (M); draw with Shift held to erase"><u>M</u>ask</button>
         <span class="sep"></span>
-        <select id="brush" title="brush shape (greyscale png from brushes/)"></select>
-        <label class="slab" for="" title="brush size, logarithmic 10–500 px (canvas px; screen px when 'screen' is checked; Ctrl+mouse wheel adjusts it)">
+        <select id="brush" title="Brush shape (greyscale png in brushes/)"></select>
+        <label class="slab" for="" title="Brush size (10-500 px; Ctrl+mouse wheel adjusts it)">
           <span>Size</span>
           <input id="brush-size" type="range" min="0" max="1" step="0.001" value="0">
           <b id="brush-size-val">10</b>
         </label>
-        <label class="slab tight" title="size in screen px: stays the same on screen while zooming (unchecked = size in canvas px)">
+        <label class="slab tight" title="Keep the brush size in screen px while zooming">
           <span>Screen</span>
           <input id="brush-screen" type="checkbox">
         </label>
-        <label class="slab" for="" title="brush opacity (Shift+mouse wheel adjusts it)">
+        <label class="slab" for="" title="Brush opacity (Shift+mouse wheel adjusts it)">
           <span>Opacity</span>
           <input id="brush-opacity" type="range" min="0.05" max="1" step="0.01" value="1">
           <b id="brush-opacity-val">1.00</b>
@@ -160,24 +160,24 @@
         <label class="slab num" for="">Mask px
           <input id="mask-px" type="number" value="4" min="0" max="100">
         </label>
-        <button id="mask-dilate" class="mini" title="expand the mask by the given pixels (N)">Expa<u>n</u>d</button>
-        <button id="mask-erode" class="mini" title="shrink the mask by the given pixels (K)">Shrin<u>k</u></button>
-        <button id="seg-run" class="mini" title="generate a person mask from the current image (T): pick the model, the body-part classes, the confidence threshold and the edge feather; the result is added to the mask buffer (union, undoable); ENTER in the dialog generates">Segmen<u>t</u></button>
-        <button id="mask-clear" class="mini" title="clear the whole mask (R)">Clea<u>r</u></button>
+        <button id="mask-dilate" class="mini" title="Expand the mask by the given pixels (N)">Expa<u>n</u>d</button>
+        <button id="mask-erode" class="mini" title="Shrink the mask by the given pixels (K)">Shrin<u>k</u></button>
+        <button id="seg-run" class="mini" title="Generate a person mask from the current image (T); the result is added to the mask buffer (undoable)">Segmen<u>t</u></button>
+        <button id="mask-clear" class="mini" title="Clear the whole mask (R)">Clea<u>r</u></button>
         <span class="sep"></span>
-        <button id="tool-crop" class="tool mini" title="crop tool (P); drag a rectangle to crop the displayed image (Esc while dragging aborts); hold shift to preserve the image's aspect-ratio; with a floating selection active it crops that selection">Cro<u>p</u></button>
-        <button id="tool-copy" class="tool mini" title="copy tool (Y); drag a rectangle to copy that area of the image (Esc while dragging aborts); hold shift to preserve the image's aspect-ratio">Cop<u>y</u></button>
-        <button id="tool-paste" class="tool mini" title="paste tool (E); click to drop the copied area as a floating selection; while one is active, drag inside it to move it, and apply or discard it before dropping a new one (Enter applies, Esc discards, the arrows flip it)">Past<u>e</u></button>
-        <button id="btn-upscale" class="mini" title="upscale the current image into a new one (U): pick the upscaler (Lanczos/Nearest or a model in models/upscalers), the scale factor and the tile size; Ok creates a new image + thumbnail, the pre-upscale image stays restorable"><u>U</u>pscale</button>
-        <button id="btn-resize" class="mini" title="resize the current image into a new one (I): pick the output size, scaling mode and fill colour; Ok creates a new image + thumbnail, the pre-resize image stays restorable">Res<u>i</u>ze</button>
+        <button id="tool-crop" class="tool mini" title="Crop tool (P); drag a rectangle (Esc aborts, Shift keeps the aspect ratio)">Cro<u>p</u></button>
+        <button id="tool-copy" class="tool mini" title="Copy tool (Y); drag a rectangle (Esc aborts, Shift keeps the aspect ratio)">Cop<u>y</u></button>
+        <button id="tool-paste" class="tool mini" title="Paste tool (E); click to drop the copied area as a floating selection (Enter applies, Esc discards, the arrows flip it)">Past<u>e</u></button>
+        <button id="btn-upscale" class="mini" title="Upscale the current image into a new one (U)"><u>U</u>pscale</button>
+        <button id="btn-resize" class="mini" title="Resize the current image into a new one (I)">Res<u>i</u>ze</button>
         <span class="sep"></span>
-        <button id="zoom-in" class="mini icon" title="zoom in (also: mouse wheel)">+</button>
-        <button id="zoom-out" class="mini icon" title="zoom out">−</button>
-        <button id="zoom-fit" class="mini" title="fit image to window (F)"><u>F</u>it</button>
+        <button id="zoom-in" class="mini icon" title="Zoom in (mouse wheel)">+</button>
+        <button id="zoom-out" class="mini icon" title="Zoom out">−</button>
+        <button id="zoom-fit" class="mini" title="Fit image to window (F)"><u>F</u>it</button>
         <span id="zoom-label" class="muted"></span>
         <span id="status-line" class="muted"></span>
-        <button id="btn-undo" class="mini" title="undo (Ctrl+Z; label + target follow the active tool)" disabled>↩ Undo draw</button>
-        <button id="btn-redo" class="mini" title="redo (Ctrl+Y; label + target follow the active tool)" disabled>↪ Redo draw</button>
+        <button id="btn-undo" class="mini" title="Undo (Ctrl+Z)" disabled>↩ Undo draw</button>
+        <button id="btn-redo" class="mini" title="Redo (Ctrl+Y)" disabled>↪ Redo draw</button>
       </div>
       <div id="canvas-holder">
         <canvas id="canvas" hidden></canvas>
@@ -194,10 +194,10 @@
           </p>
         </div>
         <div id="sel-actions" hidden>
-          <button id="sel-flip-h" class="mini" title="flip the floating selection horizontally">↔<span class="sel-word"> H-flip</span></button>
-          <button id="sel-ok" class="mini" title="apply the floating selection to the image (Enter)">✓<span class="sel-word"> Apply</span></button>
-          <button id="sel-cancel" class="mini" title="discard the floating selection (Esc)">✕<span class="sel-word"> Cancel</span></button>
-          <button id="sel-flip-v" class="mini" title="flip the floating selection vertically">↕<span class="sel-word"> V-flip</span></button>
+          <button id="sel-flip-h" class="mini" title="Flip the selection horizontally">↔<span class="sel-word"> H-flip</span></button>
+          <button id="sel-ok" class="mini" title="Apply the selection (Enter)">✓<span class="sel-word"> Apply</span></button>
+          <button id="sel-cancel" class="mini" title="Discard the selection (Esc)">✕<span class="sel-word"> Cancel</span></button>
+          <button id="sel-flip-v" class="mini" title="Flip the selection vertically">↕<span class="sel-word"> V-flip</span></button>
         </div>
       </div>
     </main>
