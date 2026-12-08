@@ -587,9 +587,9 @@ function openLoraDialog(name, onClose = null) {
     try {
       const r = await api("/api/loras/settings", body);
       state.loraSettings[name] = r.settings;
-      // the dropdowns that display this LoRA carry its stars: re-read their
-      // display text (their option lists are functions, so the list itself is
-      // already current)
+      // the stars live in the dropdown list and in the field's tooltip: the
+      // list is rebuilt from state.loraSettings when it opens, but the closed
+      // field's tooltip has to be re-read for the rows showing this LoRA
       document.querySelectorAll(".lora-name").forEach((c) => {
         if (c.value === name) c.refresh();
       });
@@ -1791,7 +1791,8 @@ async function refreshModels(keepSelection = true) {
   if (cur && m.models.some((x) => x.id === cur)) sel.value = cur;
   else if (m.current) sel.value = m.current;
   // the ratings may have changed (a config dialog save can rate a
-  // checkpoint): re-read the closed field's display text
+  // checkpoint): the closed field shows plain text, but its tooltip carries
+  // the stars, so re-read it
   sel.refresh();
 }
 

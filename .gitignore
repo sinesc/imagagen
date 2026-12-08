@@ -29,6 +29,7 @@ cache/*
 user/ui-state.json
 user/imagagen.ini
 user/styles.csv
+user/checkpoint-ratings.json
 user/brushes/*
 !user/brushes/.gitkeep
 user/presets/*

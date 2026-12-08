@@ -27,10 +27,10 @@ function el(tag, attrs = {}, ...children) {
 //   makeCombobox(root, options, cfg?)
 //   options: array of {value, text, group?, title?, stars?} (group => rendered
 //            as a sticky section header, e.g. a style optgroup; stars = 1..3,
-//            appended to the display as " (★★★)" and rendered in its own
-//            coloured span in the list, so only the stars get the rating
-//            colour - the option's `text` stays star-free, which keeps
-//            filtering, sorting and pathGroupOptions grouping unaffected)
+//            shown ONLY in the option list - as a coloured " (★★★)" span - and
+//            in the field's tooltip, so the option's `text` stays star-free,
+//            which keeps filtering, sorting and pathGroupOptions grouping
+//            unaffected)
 //   cfg: { placeholder, initial }
 // Shared across every combobox: when any list closes we record the time so a
 // stray click (e.g. the browser re-dispatching the trailing mouseup onto a
@@ -40,12 +40,10 @@ let comboRecentClose = 0;
 const COMBO_REOPEN_GUARD_MS = 250;
 
 const COMBO_STAR = "\u2605";
-// the rating suffix appended to an option's display text
+// the rating suffix, shown in the option list (as its own coloured span) and
+// in the field's tooltip - never in the closed input's text
 const comboStarSuffix = (o) =>
   (o && o.stars ? " (" + COMBO_STAR.repeat(o.stars) + ")" : "");
-// a field that already displays " (★★)" is re-typed into as a filter: the
-// suffix must not become part of the query (option texts never carry stars)
-const stripStarSuffix = (s) => s.replace(/\s*\(\u2605+\)\s*$/, "");
 
 function makeCombobox(root, options, cfg = {}) {
   root.classList.add("combobox");
@@ -65,15 +63,20 @@ function makeCombobox(root, options, cfg = {}) {
   const itemEls = () => [...list.querySelectorAll(".combo-item")];
   const textFor = (v) => {
     const o = curOpts().find((x) => x.value === v);
-    return o ? o.text + comboStarSuffix(o) : v;
+    return o ? o.text : v;
   };
   const titleFor = (v) => {
     const o = curOpts().find((x) => x.value === v);
-    return (o && o.title) || "";
+    if (!o) return "";
+    // the closed field shows the plain text (an <input> cannot carry the
+    // coloured star span), so the rating rides on the tooltip
+    const stars = o.stars ? comboStarSuffix(o).trim() : "";
+    if (!stars) return o.title || "";
+    return [o.title, stars].filter(Boolean).join(" ");
   };
 
   function render(filter = "") {
-    const f = stripStarSuffix(filter).trim().toLowerCase();
+    const f = filter.trim().toLowerCase();
     list.replaceChildren();
     active = -1;
     let lastGroup = null;
@@ -89,8 +92,8 @@ function makeCombobox(root, options, cfg = {}) {
       }
       const li = el("li", { class: "combo-item", role: "option", title: o.title });
       if (o.stars) {
-        // the stars in their own span so only they get the rating colour (the
-        // closed field is an <input> and cannot colour a substring)
+        // the stars in their own span so only they get the rating colour; the
+        // closed field stays plain (see titleFor for the tooltip)
         li.append(el("span", {}, o.text),
                   el("span", { class: `combo-stars rating-${o.stars}` },
                      comboStarSuffix(o)));
@@ -206,9 +209,9 @@ function makeCombobox(root, options, cfg = {}) {
     opts = o;
     if (list.classList.contains("open")) open(input.value);
   };
-  // re-read the display text (and re-render an open list) from the current
-  // options: callers use it when an option's stars changed behind the widget
-  // (a rating saved in the LoRA dialog while a row shows that LoRA)
+  // re-read the display text and tooltip from the current options (and
+  // re-render an open list): callers use it when an option's rating changed
+  // behind the widget, since only the tooltip carries the stars
   root.refresh = () => {
     input.value = value ? textFor(value) : "";
     input.title = value ? titleFor(value) : "";

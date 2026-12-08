@@ -1,10 +1,10 @@
 """Browser tests for the 0-3 star ratings (checkpoints and LoRAs).
 
 Covers the rating dropdowns of the "Model configuration" and "Edit LoRA"
-dialogs and how the stars show up in the main UI's model / LoRA dropdowns and
-the LoRA manage list: the closed combobox field carries the star suffix in the
-field's own colour (an <input> cannot colour a substring), the open list
-colours only the star span. Uses the mock-backend server in a temp root.
+dialogs and how the stars show up in the main UI: the option list colours only
+its star span, the closed combobox field stays plain text and carries the
+rating in its tooltip instead, and the LoRA manage list shows the stars.
+Uses the mock-backend server in a temp root.
 """
 
 import json
@@ -17,11 +17,14 @@ ORANGE = "rgb(224, 163, 61)"  # .rating-2
 LIME = "rgb(126, 201, 90)"    # .rating-3
 
 
-def _seed_lora(root, name="DMD"):
+def _seed_lora(root, name="DMD", description=None):
     d = root / "loras" / "sdxl"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{name}.safetensors").write_bytes(b"")
-    return d / f"{name}.json"
+    j = d / f"{name}.json"
+    if description is not None:
+        j.write_text(json.dumps({"description": description}))
+    return j
 
 
 def _open(page, base, extra="state.entries.length >= 1"):
@@ -60,13 +63,16 @@ def _rate_checkpoint(page, value):
 
 def test_lora_rating_stars_in_the_dropdown(page, server):
     base, root = server
-    jpath = _seed_lora(root)
+    jpath = _seed_lora(root, description="forge desc")
     _open(page, base, "state.loras.includes('DMD')")
 
-    # unrated: no stars anywhere (the option text is exactly the name)
+    # unrated: no stars anywhere (the option text is exactly the name and the
+    # tooltip is just the description)
     page.click("#lora-add")
     combo_pick(page, page.locator(".lora-row .lora-name"), "DMD")
-    assert page.locator(".lora-row .lora-name .combo-input").input_value() == "DMD"
+    inp = page.locator(".lora-row .lora-name .combo-input")
+    assert inp.input_value() == "DMD"
+    assert inp.get_attribute("title") == "forge desc"
     assert combo_items(page, page.locator(".lora-row .lora-name")) == ["DMD"]
 
     # the Edit LoRA dialog starts unrated and offers the four labels
@@ -101,9 +107,11 @@ def test_lora_rating_stars_in_the_dropdown(page, server):
     page.click("#dialog-ok")  # close the manage dialog
     page.wait_for_function("document.getElementById('dialog').hidden === true")
 
-    # the closed field re-reads its display text after the save
-    assert page.locator(".lora-row .lora-name .combo-input").input_value() == f"DMD ({STAR * 3})"
-    # the open list colours only the star span, not the name
+    # the closed field stays plain text; the rating rides on its tooltip
+    inp = page.locator(".lora-row .lora-name .combo-input")
+    assert inp.input_value() == "DMD"
+    assert inp.get_attribute("title") == f"forge desc ({STAR * 3})"
+    # the open list shows the stars and colours only that span, not the name
     combo_open(page, page.locator(".lora-row .lora-name"))
     item = page.locator(".lora-row .lora-name .combo-item[data-value='DMD']")
     cls, star_color, item_color = _star_state(item)
@@ -137,8 +145,10 @@ def test_checkpoint_rating_stars_in_the_model_dropdown(page, server):
 
     _rate_checkpoint(page, 1)
     # saving the dialog materialized the default entry into a file
-    # configuration, so the "(default)" suffix is gone but the stars are there
-    assert page.locator("#model .combo-input").input_value() == f"Mock Model ({STAR})"
+    # configuration, so the "(default)" suffix is gone; the field text stays
+    # plain and the stars only appear in the list and the tooltip
+    assert page.locator("#model .combo-input").input_value() == "Mock Model"
+    assert page.locator("#model .combo-input").get_attribute("title") == f"({STAR})"
     combo_open(page, page.locator("#model"))
     item = page.locator("#model .combo-item[data-value='mock-model']")
     cls, star_color, item_color = _star_state(item)
