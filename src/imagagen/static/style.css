@@ -195,6 +195,18 @@ button.mini.icon {
   background: #1c1c1c; position: sticky; top: 0;
 }
 .combo-empty { padding: 0.3rem 0.5rem; color: #777; font-style: italic; }
+/* 0-3 star ratings: red / orange / lime. A combobox item colours only its
+   .combo-stars span; a dialog's rating <select> colours its whole label (a
+   native select cannot colour a substring) - the #dialog-body prefix is
+   needed because the dialog's generic input/select rule (further down) sets
+   the text colour with higher specificity. */
+.rating-1 { color: #e06c5a; }  /* negative */
+.rating-2 { color: #e8a33d; }  /* neutral */
+.rating-3 { color: #7ec95a; }  /* positive */
+#dialog-body select.rating-1 { color: #e06c5a; }
+#dialog-body select.rating-2 { color: #e8a33d; }
+#dialog-body select.rating-3 { color: #7ec95a; }
+.combo-stars { opacity: 0.95; }
 
 /* LoRA list: dropdown + weight + remove, one per row */
 .loras { display: flex; flex-direction: column; gap: 0.25rem; }

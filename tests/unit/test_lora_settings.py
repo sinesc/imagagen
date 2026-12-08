@@ -5,14 +5,17 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from imagagen import models as model_module
 from imagagen.config import Config
 from imagagen.lora_settings import (
+    LoraSettings,
     activation_tag_universe,
     all_settings,
     apply_lora_texts,
     get_settings,
+    save_settings,
     split_tags,
 )
 
@@ -242,3 +245,45 @@ def test_activation_tag_universe_scans_once(tmp_path, walk_counter):
     )
     assert tags == [f"t{i}" for i in range(20)]
     assert len(walk_counter) == 1, f"scanned {len(walk_counter)} times"
+
+
+# ---------------- rating (0-3 stars, imagagen-only settings key) ----------------
+
+
+def test_rating_round_trips_through_the_settings_file(tmp_path):
+    config = make_config(tmp_path)
+    add_lora(config, "r")
+    saved = save_settings("r", LoraSettings(rating=3), config)
+    assert saved["rating"] == 3
+    assert get_settings("r", config)["rating"] == 3
+    # a re-save of the other fields keeps the stored rating (the file is
+    # updated, not rewritten from scratch)
+    save_settings("r", LoraSettings(description="d", rating=3), config)
+    assert get_settings("r", config)["description"] == "d"
+    assert get_settings("r", config)["rating"] == 3
+
+
+def test_missing_rating_reads_as_unrated(tmp_path):
+    config = make_config(tmp_path)
+    add_lora(config, "r", **{"description": "forge file"})
+    assert get_settings("r", config)["rating"] == 0
+    # and all_settings (the /api/loras payload) exposes it the same way
+    assert all_settings(config)["r"]["rating"] == 0
+
+
+def test_rating_out_of_range_is_rejected(tmp_path):
+    config = make_config(tmp_path)
+    add_lora(config, "r")
+    with pytest.raises(ValidationError):
+        LoraSettings(rating=4)
+    with pytest.raises(ValidationError):
+        LoraSettings(rating=-1)
+
+
+def test_rating_save_preserves_unknown_forge_keys(tmp_path):
+    config = make_config(tmp_path)
+    add_lora(config, "r", **{"sd version": "SDXL"})
+    save_settings("r", LoraSettings(rating=2), config)
+    data = json.loads((config.loras_dir / "sdxl" / "r.json").read_text("utf-8"))
+    assert data["sd version"] == "SDXL"
+    assert data["rating"] == 2

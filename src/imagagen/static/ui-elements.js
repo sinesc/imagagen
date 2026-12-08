@@ -25,8 +25,12 @@ function el(tag, attrs = {}, ...children) {
 // replaces. The option list is rendered in an absolutely positioned <ul> that
 // overlays the page, so it never changes the layout/footprint of the control.
 //   makeCombobox(root, options, cfg?)
-//   options: array of {value, text, group?} (group => rendered as a sticky
-//            section header, e.g. a style optgroup)
+//   options: array of {value, text, group?, title?, stars?} (group => rendered
+//            as a sticky section header, e.g. a style optgroup; stars = 1..3,
+//            appended to the display as " (★★★)" and rendered in its own
+//            coloured span in the list, so only the stars get the rating
+//            colour - the option's `text` stays star-free, which keeps
+//            filtering, sorting and pathGroupOptions grouping unaffected)
 //   cfg: { placeholder, initial }
 // Shared across every combobox: when any list closes we record the time so a
 // stray click (e.g. the browser re-dispatching the trailing mouseup onto a
@@ -34,6 +38,14 @@ function el(tag, attrs = {}, ...children) {
 // reopen a sibling. A genuine click on another box happens well after this.
 let comboRecentClose = 0;
 const COMBO_REOPEN_GUARD_MS = 250;
+
+const COMBO_STAR = "\u2605";
+// the rating suffix appended to an option's display text
+const comboStarSuffix = (o) =>
+  (o && o.stars ? " (" + COMBO_STAR.repeat(o.stars) + ")" : "");
+// a field that already displays " (★★)" is re-typed into as a filter: the
+// suffix must not become part of the query (option texts never carry stars)
+const stripStarSuffix = (s) => s.replace(/\s*\(\u2605+\)\s*$/, "");
 
 function makeCombobox(root, options, cfg = {}) {
   root.classList.add("combobox");
@@ -53,7 +65,7 @@ function makeCombobox(root, options, cfg = {}) {
   const itemEls = () => [...list.querySelectorAll(".combo-item")];
   const textFor = (v) => {
     const o = curOpts().find((x) => x.value === v);
-    return o ? o.text : v;
+    return o ? o.text + comboStarSuffix(o) : v;
   };
   const titleFor = (v) => {
     const o = curOpts().find((x) => x.value === v);
@@ -61,7 +73,7 @@ function makeCombobox(root, options, cfg = {}) {
   };
 
   function render(filter = "") {
-    const f = filter.trim().toLowerCase();
+    const f = stripStarSuffix(filter).trim().toLowerCase();
     list.replaceChildren();
     active = -1;
     let lastGroup = null;
@@ -75,7 +87,16 @@ function makeCombobox(root, options, cfg = {}) {
         list.append(el("li", { class: "combo-group" }, o.group));
         lastGroup = o.group;
       }
-      const li = el("li", { class: "combo-item", role: "option", title: o.title }, o.text);
+      const li = el("li", { class: "combo-item", role: "option", title: o.title });
+      if (o.stars) {
+        // the stars in their own span so only they get the rating colour (the
+        // closed field is an <input> and cannot colour a substring)
+        li.append(el("span", {}, o.text),
+                  el("span", { class: `combo-stars rating-${o.stars}` },
+                     comboStarSuffix(o)));
+      } else {
+        li.textContent = o.text;
+      }
       li.dataset.value = o.value;
       // Pick on mousedown (like a native select), not click: the mousedown
       // blurs the input, and the blur handler closes the list after 120 ms.
@@ -183,6 +204,14 @@ function makeCombobox(root, options, cfg = {}) {
   });
   root.setOptions = (o) => {
     opts = o;
+    if (list.classList.contains("open")) open(input.value);
+  };
+  // re-read the display text (and re-render an open list) from the current
+  // options: callers use it when an option's stars changed behind the widget
+  // (a rating saved in the LoRA dialog while a row shows that LoRA)
+  root.refresh = () => {
+    input.value = value ? textFor(value) : "";
+    input.title = value ? titleFor(value) : "";
     if (list.classList.contains("open")) open(input.value);
   };
   root.focus = () => input.focus();

@@ -103,6 +103,12 @@ class Config:
         return self.user_dir / "model-configs"
 
     @property
+    def checkpoint_ratings_path(self) -> Path:
+        """Checkpoint ratings (model id -> 0..3), one small JSON (see
+        :mod:`imagagen.ratings`)."""
+        return self.user_dir / "checkpoint-ratings.json"
+
+    @property
     def styles_csv_path(self) -> Path:
         return self.user_dir / "styles.csv"
 

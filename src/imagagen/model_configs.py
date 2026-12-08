@@ -126,9 +126,15 @@ class ModelConfig(BaseModel):
 
 class ModelConfigUpsert(ModelConfig):
     """API body for POST /api/model-configs: a ModelConfig plus the optional
-    id of the entry being edited (a default entry's id materializes it)."""
+    id of the entry being edited (a default entry's id materializes it).
+
+    ``rating`` is NOT part of the configuration file: checkpoint ratings live
+    in user/checkpoint-ratings.json, keyed by the checkpoint (see
+    :mod:`imagagen.ratings`). ``None`` (the default, so callers that do not
+    know about ratings keep working) leaves the stored rating untouched."""
 
     id: str | None = None
+    rating: int | None = Field(default=None, ge=0, le=3)
 
 
 @dataclass

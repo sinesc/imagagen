@@ -282,8 +282,9 @@ def test_lora_settings(client, tmp_path):
     assert got["preferred weight"] == 0.7
     assert got["activation text"] == "foo"
     assert got["negative text"] == ""
-    # the imagagen-only field defaults when the file has no such key
+    # the imagagen-only fields default when the file has no such key
     assert got["optional activation text"] == ""
+    assert got["rating"] == 0
 
     # saving writes the .json next to the .safetensors and preserves the
     # unknown extra fields
@@ -296,7 +297,7 @@ def test_lora_settings(client, tmp_path):
     assert data == {"description": "d", "sd version": "SDXL",
                     "activation text": "a", "preferred weight": 0.5,
                     "optional activation text": "x, y",
-                    "negative text": "n", "notes": "m"}
+                    "negative text": "n", "notes": "m", "rating": 0}
     assert client.get("/api/loras").json()["settings"]["dmd2"]["description"] == "d"
 
     # unknown LoRA name -> 404; weight out of range -> 422

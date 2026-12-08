@@ -83,12 +83,14 @@ def test_models_endpoint(client):
     # model-configs/ that is just the in-memory default of the mock model
     body = client.get("/api/models").json()
     # family rides along (derived from the model) so the UI can decide which
-    # family-specific controls to show without a second fetch
+    # family-specific controls to show without a second fetch; rating is the
+    # checkpoint's 0-3 rating (0 = unrated, see imagagen.ratings)
     assert body["models"] == [{
         "id": "mock/mock.safetensors",
         "name": "Mock Model",
         "model_id": "mock/mock.safetensors",
         "family": "sdxl",
+        "rating": 0,
         "distilled": True,
         "turbo": False,  # Krea 2 only (inert here, key always present)
         "t2i": {"sampler": None, "scheduler": None, "steps": None, "cfg": None,

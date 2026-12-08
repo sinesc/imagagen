@@ -170,6 +170,31 @@ const opt = (value, text) => {
   return o;
 };
 
+// ---------------- 0-3 star ratings ----------------
+// Checkpoints (rated in the "Model configuration" dialog, stored per
+// checkpoint in user/checkpoint-ratings.json) and LoRAs (rated in the
+// "Edit LoRA" dialog, stored in the settings .json next to the
+// .safetensors) get a personal rating that is only a display aid: the
+// dropdowns show it as stars, it never affects generation or the metadata.
+const RATING_OPTIONS = [
+  [0, "-"], [1, "Negative (\u2605)"], [2, "Neutral (\u2605\u2605)"],
+  [3, "Positive (\u2605\u2605\u2605)"],
+];
+// the suffix a rated entry carries in dropdown texts ("" when unrated)
+const starText = (n) => (n > 0 ? " (" + "\u2605".repeat(n) + ")" : "");
+const ratingOf = (sel) => parseInt(sel.value, 10) || 0;
+// A native <select> cannot colour a substring, so its whole label carries the
+// rating colour; the combobox list colours only its star span (see
+// makeCombobox's `stars` option field).
+function ratingSelect(cls, value) {
+  const r = Math.max(0, Math.min(3, value | 0));
+  const s = el("select", { class: `${cls} rating-${r}` });
+  RATING_OPTIONS.forEach(([v, t]) => s.append(opt(String(v), t)));
+  s.value = String(r);
+  s.onchange = () => { s.className = `${cls} rating-${ratingOf(s)}`; };
+  return s;
+}
+
 // ---------------- LoRA list rows (form + dialogs) ----------------
 // withToggle = the main form's on/off button (disabled LoRAs are kept in
 // the list but not applied, and round-trip through the PNG metadata and
@@ -185,6 +210,8 @@ function loraRow(name, weight, onChange, enabled = true, withToggle = true) {
       .map((n) => ({
         value: n, text: n,
         title: state.loraSettings[n]?.description || undefined,
+        // the LoRA's rating as stars (0 = unrated = no suffix at all)
+        stars: state.loraSettings[n]?.rating || 0,
       }))
   ), { initial: name || "" });
   const wt = el("input", {
@@ -514,6 +541,8 @@ function openLoraDialog(name, onClose = null) {
   descIn.value = s.description || "";
   const wtIn = el("input", { type: "number", min: "-10", max: "10", step: "0.05" });
   wtIn.value = s["preferred weight"] ?? 0.8;
+  // the LoRA's 0-3 rating (stored in this settings .json)
+  const ratingIn = ratingSelect("lora-rating", s.rating);
   const actIn = el("textarea", {
     class: "style-prompt", rows: "3",
     placeholder: "Will be appended to prompt, or use {prompt} to place prompt in text.",
@@ -537,6 +566,8 @@ function openLoraDialog(name, onClose = null) {
     el("label", {}, "Name", nameIn),
     el("label", {}, "Description", descIn),
     el("label", {}, "Preferred weight", wtIn),
+    el("label", { title: "your rating of this LoRA: shown as stars in the LoRA dropdowns" },
+       "Rating", ratingIn),
     el("label", {}, "Activation text", actIn),
     el("label", { title: "comma-separated tags: each tag gets an on/off button in the row under the negative prompt" },
        "Optional LoRA activation text", optIn),
@@ -551,10 +582,17 @@ function openLoraDialog(name, onClose = null) {
       optional_activation_text: optIn.value,
       negative_text: negIn.value,
       notes: notesIn.value,
+      rating: ratingOf(ratingIn),
     };
     try {
       const r = await api("/api/loras/settings", body);
       state.loraSettings[name] = r.settings;
+      // the dropdowns that display this LoRA carry its stars: re-read their
+      // display text (their option lists are functions, so the list itself is
+      // already current)
+      document.querySelectorAll(".lora-name").forEach((c) => {
+        if (c.value === name) c.refresh();
+      });
       // the optional activation text is what the tag row shows: a new text
       // means new tags (and a different prompt, hence the token counter)
       renderPromptTags();
@@ -578,6 +616,10 @@ function openLoraManage() {
     else if (!shown.length) list.append(el("div", { class: "muted" }, "no matches"));
     shown.forEach((n) => {
       const nameEl = el("span", { class: "preset-manage-name" }, n);
+      // the LoRA's rating as coloured stars (same classes as the dropdown
+      // items, so list and dropdowns read identically)
+      const r = state.loraSettings[n]?.rating || 0;
+      if (r) nameEl.append(el("span", { class: `combo-stars rating-${r}` }, starText(r)));
       const edit = el("button", { class: "mini icon", type: "button", title: "edit" }, "✎");
       edit.onclick = () => { closeDialog(); openLoraDialog(n, openLoraManage); };
       list.append(el("div", { class: "preset-manage-row" }, nameEl, edit));
@@ -1703,10 +1745,13 @@ function applyFamilyControls() {
 function modelOptions(models) {
   // one option per configuration; default entries' names are model paths and
   // get path-grouped (file configurations have free-form names and stay
-  // ungrouped unless the user put a slash in the name)
+  // ungrouped unless the user put a slash in the name). `rating` (0-3) comes
+  // from /api/models and is keyed by the checkpoint, so every configuration
+  // of one checkpoint shows the same stars.
   return pathGroupOptions(models.map((x) => ({
     value: x.id,
     text: x.is_default ? `${x.name} (default)` : x.name,
+    stars: x.rating || 0,
   })));
 }
 
@@ -1745,6 +1790,9 @@ async function refreshModels(keepSelection = true) {
   sel.setOptions(modelOptions(m.models));
   if (cur && m.models.some((x) => x.id === cur)) sel.value = cur;
   else if (m.current) sel.value = m.current;
+  // the ratings may have changed (a config dialog save can rate a
+  // checkpoint): re-read the closed field's display text
+  sel.refresh();
 }
 
 function modeFieldset(title, section, showSag, openSagOptions, openSoftOptions, showSoft) {
@@ -1897,6 +1945,10 @@ function openConfigDialog(entry, prefill = null) {
   // no CFG, pinned mu); hidden for every other family, where it is inert
   const turboIn = el("input", { class: "cfg-turbo", type: "checkbox" });
   turboIn.checked = prefill ? !!prefill.turbo : !!entry.turbo;
+  // the checkpoint's 0-3 rating (entry.rating from /api/models, keyed by the
+  // checkpoint, so all configurations of one model share it)
+  const ratingIn = ratingSelect("cfg-rating",
+                                prefill ? prefill.rating : entry.rating);
   // SAG is implemented for the SDXL UNet only: the per-direction checkbox
   // + options gear are offered for SDXL entries only. Soft inpainting has
   // no family gate (all four families implement it) but lives in the i2i
@@ -1909,6 +1961,7 @@ function openConfigDialog(entry, prefill = null) {
     name: nameIn.value,
     distilled: distilledIn.checked,
     turbo: turboIn.checked,
+    rating: ratingOf(ratingIn),
     t2i: readCfgSection(f1),
     i2i: readCfgSection(f2),
   });
@@ -1960,6 +2013,9 @@ function openConfigDialog(entry, prefill = null) {
   const box = el("div", { class: "cfg-dialog" },
     el("label", {}, "Name", nameIn),
     el("label", { class: "muted" }, "Model", modelIn),
+    el("label", { title: "your rating of this checkpoint (shared by all of its " +
+        "model configurations): shown as stars in the model dropdown" },
+       "Rating", ratingIn),
     ...(isFlux ? [el("label", { class: "cfg-distilled-row", title: "checked " +
         "(default): the CFG values below are the embedded guidance " +
         "(distilled CFG; one pass per step, the negative prompt is ignored). " +
@@ -1984,6 +2040,7 @@ function openConfigDialog(entry, prefill = null) {
         model: entry.model_id,
         distilled: isFlux ? distilledIn.checked : entry.distilled,
         turbo: isKrea2 ? turboIn.checked : entry.turbo,
+        rating: ratingOf(ratingIn),
         t2i: readCfgSection(f1),
         i2i: readCfgSection(f2),
       });
@@ -2266,9 +2323,11 @@ function openPresetDialog(existing, onClose = null, isClone = false) {
         // one option per configuration, like the main model dropdown
         // (default entries marked the same way). A configuration that was
         // deleted stays visible as "(missing)" instead of silently
-        // vanishing from the field
+        // vanishing from the field. The checkpoint's rating is appended as
+        // plain stars: a native <option> cannot colour a substring.
         state.entries.forEach((e) => input.append(opt(
-          e.name, e.is_default ? `${e.name} (default)` : e.name)));
+          e.name,
+          (e.is_default ? `${e.name} (default)` : e.name) + starText(e.rating))));
         const known = state.entries.some((e) =>
           e.name.toLowerCase() === String(value || "").toLowerCase());
         if (value && !known) input.append(opt(value, `${value} (missing)`));

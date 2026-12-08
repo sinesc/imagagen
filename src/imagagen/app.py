@@ -38,6 +38,7 @@ from .lora_settings import (
     activation_tag_universe,
     all_settings,
     apply_lora_texts,
+    get_settings,
     save_settings,
 )
 from .model_configs import (
@@ -60,6 +61,7 @@ from .models import (
 from .paths import next_output_path
 from .presets import Preset, PresetError, PresetSaveRequest, PresetStore
 from .queue import GenerationQueue
+from .ratings import CheckpointRatings
 from .sag import SelfAttentionGuidance
 from .segmentation import CONFIDENCE_THRESHOLD, MAX_FEATHER, SegmentationError, SegmentationService
 from .soft_inpaint import SoftInpainting
@@ -219,6 +221,9 @@ class LoraSettingsBody(BaseModel):
     optional_activation_text: str = ""
     negative_text: str = ""
     notes: str = ""
+    # None = leave the rating stored in the settings file untouched (callers
+    # that save other fields without knowing about ratings keep working)
+    rating: int | None = Field(default=None, ge=0, le=3)
 
 
 class GenerateBody(BaseModel):
@@ -428,6 +433,9 @@ def create_app(
     # defaults for unconfigured models (Phase 4)
     app.state.config_store = ConfigStore(config, lambda: registry.list())
     app.state.preset_store = PresetStore(config.presets_dir)
+    # checkpoint ratings (0-3 stars, keyed by the model id, see ratings.py);
+    # the LoRA ratings live in the settings .json next to each .safetensors
+    app.state.ratings = CheckpointRatings(config.checkpoint_ratings_path)
     app.state.style_store = StyleStore(config.styles_csv_path)
     app.state.segmentation = segmentation
     app.state.upscaler_manager = upscalers
@@ -512,10 +520,14 @@ def create_app(
         # synchronously -- reading it from an extra /api/samplers fetch would
         # race the model load and hide the control until that fetch settled
         family_of = {m["id"]: m["family"] for m in app.state.registry.list()}
+        ratings = app.state.ratings.all()
         models = []
         for e in entries:
             d = e.to_dict()
             d["family"] = family_of.get(e.model_id, "sdxl")
+            # the checkpoint's 0-3 rating (0 = unrated); keyed by the model id,
+            # so every configuration of one checkpoint reports the same value
+            d["rating"] = ratings.get(e.model_id, 0)
             models.append(d)
         return {"models": models, "current": current}
 
@@ -571,8 +583,12 @@ def create_app(
     def lora_settings_save(body: LoraSettingsBody) -> dict:
         # name is fixed by the LoRA file (the UI's name field is readonly)
         try:
-            s = LoraSettings.model_validate(
-                body.model_dump(exclude={"name"}))
+            data = body.model_dump(exclude={"name"})
+            if data["rating"] is None:
+                # a settings save that does not mention the rating keeps the
+                # one already stored in the file
+                data["rating"] = (get_settings(body.name, config) or {}).get("rating", 0)
+            s = LoraSettings.model_validate(data)
             settings = save_settings(body.name, s, config)
         except KeyError:
             return JSONResponse(
@@ -683,10 +699,14 @@ def create_app(
         # a *default* entry's id materializes it into a file config
         # (defaults are editable by turning them into real configurations)
         try:
-            mc = ModelConfig.model_validate(body.model_dump(exclude={"id"}))
+            mc = ModelConfig.model_validate(body.model_dump(exclude={"id", "rating"}))
             entry = app.state.config_store.save(mc, id_=body.id)
         except (ConfigError, ValidationError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        if body.rating is not None:
+            # ratings belong to the checkpoint, not to the configuration file
+            # (None = the caller did not touch the rating)
+            app.state.ratings.set(mc.model, body.rating)
         if body.id is not None and entry.id != body.id:
             # materialized (or renamed) entry: keep the selection on it
             app.state.last_config_id = entry.id

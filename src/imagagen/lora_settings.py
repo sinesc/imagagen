@@ -29,6 +29,10 @@ class LoraSettings(BaseModel):
     optional_activation_text: str = ""
     negative_text: str = ""
     notes: str = ""
+    # imagagen-only addition: the user's rating of this LoRA, 0 = unrated.
+    # Shown as stars in the LoRA dropdowns (see app.js); never affects
+    # generation, so it is not part of the image metadata.
+    rating: int = Field(default=0, ge=0, le=3)
 
 
 #: settings field -> key used in the .json files (Forge-compatible)
@@ -39,6 +43,7 @@ _FILE_KEYS = {
     "optional_activation_text": "optional activation text",
     "negative_text": "negative text",
     "notes": "notes",
+    "rating": "rating",
 }
 
 _lock = threading.Lock()  # settings saves are rare; serialize them
