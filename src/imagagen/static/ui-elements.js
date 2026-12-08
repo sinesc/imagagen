@@ -176,6 +176,11 @@ function makeCombobox(root, options, cfg = {}) {
     // swallow the trailing/ghost click that follows a pick on another row
     if (Date.now() - comboRecentClose < COMBO_REOPEN_GUARD_MS) return;
     open("");
+    // select the current text: the list is open and the field is focused, so
+    // the first typed character REPLACES the selection instead of appending to
+    // it (a filter typed after a pick would otherwise never match anything).
+    // Clicking a list item replaces the value anyway, and Escape restores it.
+    input.select();
   });
   input.addEventListener("input", () => open(input.value));
   input.addEventListener("blur", () => setTimeout(close, 120));
