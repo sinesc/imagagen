@@ -47,6 +47,14 @@ class Style(BaseModel):
         return d
 
 
+class StyleSaveRequest(Style):
+    """POST /api/styles body. ``old_name`` names the style being edited: when
+    it differs from ``name`` the old row is removed, so editing the name
+    renames the style instead of adding a second one."""
+
+    old_name: str | None = Field(default=None, max_length=120)
+
+
 class StyleStore:
     """Loads/saves styles.csv plus the in-memory temporary styles.
 
@@ -157,8 +165,13 @@ class StyleStore:
                     return s
             return self._temp.get(name)
 
-    def save(self, style: Style) -> None:
-        """Create or update a file style (upsert by name)."""
+    def save(self, style: Style, old_name: str | None = None) -> None:
+        """Create or update a file style (upsert by name).
+
+        ``old_name`` identifies the style being edited: when it differs from
+        ``style.name`` the old row is deleted, so renaming edits the style
+        instead of leaving the old one next to the new one.
+        """
         with self._lock:
             styles = self._read()
             for i, s in enumerate(styles):
@@ -167,9 +180,18 @@ class StyleStore:
                     break
             else:
                 styles.append(style)
+            if old_name and old_name != style.name:
+                for i, s in enumerate(styles):
+                    if s.name == old_name:
+                        del styles[i]
+                        break
             self._write(styles)
-            # a real style now exists: a same-named temporary is redundant
+            # a real style now exists: same-named temporaries are redundant
+            # (renaming a temporary drops it as well, i.e. it is "copied to
+            # styles.csv" under its new name)
             self._temp.pop(style.name, None)
+            if old_name:
+                self._temp.pop(old_name, None)
 
     def delete(self, name: str) -> bool:
         with self._lock:

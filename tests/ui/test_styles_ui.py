@@ -197,6 +197,37 @@ def test_style_manage_create_edit_delete(page, server):
     assert "Plain" not in (root / "user" / "styles.csv").read_text("utf-8")
 
 
+def test_style_rename_edits_the_existing_style(page, server):
+    """Regression: renaming a style in the edit dialog used to create a NEW
+    style and leave the old one in styles.csv next to it."""
+    base, root = server
+    _open(page, base, root)
+    # a style selected in the sidebar, so the rename must follow it there
+    page.click("#style-add")
+    combo_pick(page, page.locator("#styles .style-row").first, "Dunes")
+
+    page.click("#style-manage")
+    wait_until(
+        lambda: not page.evaluate("document.getElementById('dialog').hidden"))
+    idx = manage_rows(page).index("Dunes")
+    page.locator(".preset-manage-row").nth(idx).locator("button").first.click()  # ✎
+    wait_until(
+        lambda: page.evaluate("document.getElementById('dialog-title').textContent")
+        == "Edit style")
+    page.locator(".style-dialog input[type=text]").first.fill("Desert")
+    page.click("#dialog-ok")
+    wait_until(
+        lambda: page.evaluate("document.getElementById('dialog-title').textContent")
+        == "Style configuration")
+
+    # renamed in place: one row, no leftover "Dunes"
+    assert manage_rows(page) == ["Plain", "Desert", "Negs", "Cinematic"]
+    text = (root / "user" / "styles.csv").read_text("utf-8")
+    assert "Desert" in text and "Dunes" not in text
+    # the sidebar selection points at the new name
+    wait_until(lambda: page.evaluate("getStyles()") == ["Desert"])
+
+
 # ---------------- generate + temporary styles ----------------
 
 

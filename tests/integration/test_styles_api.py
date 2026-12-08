@@ -89,6 +89,45 @@ def test_styles_crud(client):
     assert "Dunes" not in text and "Analog Film" in text
 
 
+def test_style_rename_edits_in_place(client):
+    """Regression: editing a style's name used to upsert the NEW name and
+    leave the old row behind, i.e. it duplicated the style instead of
+    renaming it."""
+    _seed_csv(client)
+    r = client.post("/api/styles", json={
+        "name": "Desert", "prompt": "in the desert", "optgroup": "Background",
+        "old_name": "Dunes",
+    })
+    assert r.status_code == 200
+    styles = {s["name"]: s for s in client.get("/api/styles").json()["styles"]}
+    assert sorted(styles) == ["Cinematic", "Desert", "Negs"]
+    assert styles["Desert"]["prompt"] == "in the desert"
+    assert styles["Desert"]["optgroup"] == "Background"
+    text = (client.root / "user" / "styles.csv").read_text("utf-8")
+    assert "Dunes" not in text and "Desert" in text
+
+    # unchanged name + old_name: still an in-place update
+    client.post("/api/styles", json={
+        "name": "Desert", "prompt": "dunes v2", "old_name": "Desert",
+    })
+    styles = {s["name"]: s for s in client.get("/api/styles").json()["styles"]}
+    assert styles["Desert"]["prompt"] == "dunes v2"
+    assert sorted(styles) == ["Cinematic", "Desert", "Negs"]
+
+    # renaming a temporary style: it lands in the CSV under the new name and
+    # the temporary is dropped (no "Lost" left in the Session group)
+    client.post("/api/styles/temp", json={
+        "styles": [{"name": "Lost", "prompt": "lost {prompt}"}],
+    })
+    client.post("/api/styles", json={
+        "name": "Found", "prompt": "found", "old_name": "Lost",
+    })
+    styles = {s["name"]: s for s in client.get("/api/styles").json()["styles"]}
+    assert "Lost" not in styles
+    assert styles["Found"]["temporary"] is False
+    assert "Found" in (client.root / "user" / "styles.csv").read_text("utf-8")
+
+
 def test_styles_temporary(client):
     _seed_csv(client)
     r = client.post("/api/styles/temp", json={

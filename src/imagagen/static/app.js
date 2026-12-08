@@ -443,13 +443,25 @@ function openStyleDialog(existing, onClose = null) {
   openDialog(existing ? "Edit style" : "New style", box, async () => {
     const name = nameIn.value.trim();
     if (!name) { dialogError("name is required"); return false; }
+    const body = {
+      name,
+      optgroup: groupIn.value.trim(),
+      prompt: promptIn.value,
+      negative_prompt: negIn.value,
+    };
+    // editing an existing style: the server removes the old row when the name
+    // changed, so a rename edits the style instead of adding another one
+    // (editing a "Session" temporary copies it to styles.csv under its name)
+    if (existing) body.old_name = existing.name;
     try {
-      await api("/api/styles", {
-        name,
-        optgroup: groupIn.value.trim(),
-        prompt: promptIn.value,
-        negative_prompt: negIn.value,
-      });
+      await api("/api/styles", body);
+      // the sidebar rows still hold the old name: point them at the new one
+      // before the list is re-rendered, so the selection survives the rename
+      if (existing && name !== existing.name) {
+        $("styles").querySelectorAll(".style-row .style-name").forEach((c) => {
+          if (c.value === existing.name) c.value = name;
+        });
+      }
       await loadStyles();
       scheduleSaveUiState(0);
     } catch (e) {

@@ -65,7 +65,13 @@ from .ratings import CheckpointRatings
 from .sag import SelfAttentionGuidance
 from .segmentation import CONFIDENCE_THRESHOLD, MAX_FEATHER, SegmentationError, SegmentationService
 from .soft_inpaint import SoftInpainting
-from .styles import Style, StyleStore, apply_styles, strip_prompt_comments
+from .styles import (
+    Style,
+    StyleSaveRequest,
+    StyleStore,
+    apply_styles,
+    strip_prompt_comments,
+)
 from .uistate import UiState, UiStateStore
 from .upscalers import (
     MAX_SIDE_HARD_LIMIT,
@@ -785,9 +791,12 @@ def create_app(
         return {"styles": app.state.style_store.all()}
 
     @app.post("/api/styles")
-    def style_save(style: Style) -> dict:
-        # Style is validated by FastAPI (422); the store upserts by name
-        app.state.style_store.save(style)
+    def style_save(req: StyleSaveRequest) -> dict:
+        # Style is validated by FastAPI (422); the store upserts by name and
+        # old_name identifies the style being edited: a name change renames it
+        # (old CSV row deleted) instead of creating a new style
+        style = Style.model_validate(req.model_dump(exclude={"old_name"}))
+        app.state.style_store.save(style, old_name=req.old_name)
         return {"ok": True}
 
     @app.post("/api/styles/delete")
