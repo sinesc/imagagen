@@ -400,7 +400,8 @@ class SegmentationService:
             return seg
 
     def list_models(self) -> list[SegmentationModel]:
-        """Every readable .tflite in the models dir, with its class labels.
+        """Every readable .tflite in the models dir (case-insensitive name
+        order), with its class labels.
 
         A file that fails to load is skipped (logged) so one bad model
         does not take the whole dropdown down.
@@ -408,7 +409,7 @@ class SegmentationService:
         if not self.models_dir.is_dir():
             return []
         out: list[SegmentationModel] = []
-        for p in sorted(self.models_dir.iterdir()):
+        for p in sorted(self.models_dir.iterdir(), key=lambda x: x.name.lower()):
             if p.suffix.lower() != ".tflite" or not p.is_file():
                 continue
             try:

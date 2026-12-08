@@ -191,7 +191,7 @@ class ConfigStore:
         d = self.config.model_configs_dir
         if not d.is_dir():
             return out
-        for f in sorted(d.glob("*.json")):
+        for f in sorted(d.glob("*.json"), key=lambda p: p.name.lower()):
             try:
                 data = json.loads(f.read_text("utf-8"))
             except (OSError, json.JSONDecodeError) as e:

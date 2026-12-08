@@ -142,7 +142,7 @@ class Install:
 
     def __init__(self, config) -> None:
         from .model_configs import ConfigStore
-        from .models import _walk_files
+        from .models import _walk_files, name_sort_key
 
         self.config = config
         self.models: list[dict[str, Any]] = []
@@ -157,7 +157,8 @@ class Install:
             fam_dir = config.models_dir / family
             if not fam_dir.is_dir():
                 continue
-            for f in sorted(_walk_files(fam_dir, suffixes[family])):
+            for f in sorted(_walk_files(fam_dir, suffixes[family]),
+                            key=name_sort_key):
                 rel = f.relative_to(fam_dir).with_suffix("").as_posix()
                 self.models.append({"id": rel, "name": rel, "family": family,
                                     "path": f})
@@ -325,14 +326,14 @@ _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 def iter_images(path: Path) -> list[Path]:
     """The image files to process: ``path`` itself, or all images under it
-    (recursive, deterministic sorted order). Non-image suffixes are skipped
-    in directory mode."""
+    (recursive, deterministic case-insensitive order). Non-image suffixes
+    are skipped in directory mode."""
     if not path.is_dir():
         return [path]
     out: list[Path] = []
     for root, dirs, files in os.walk(path):
-        dirs.sort()
-        for f in sorted(files):
+        dirs.sort(key=str.lower)
+        for f in sorted(files, key=str.lower):
             p = Path(root) / f
             if p.suffix.lower() in _IMAGE_SUFFIXES:
                 out.append(p)

@@ -8,7 +8,7 @@ server in a temp root.
 import json
 import re
 
-from conftest import combo_pick
+from conftest import combo_open, combo_pick
 
 
 def _seed_lora(root, name="DMD", weight=0.7, with_json=True):
@@ -139,3 +139,34 @@ def test_lora_settings_ui(page, server):
     page.click("#lora-add")
     combo_pick(page, page.locator(".lora-row .lora-name"), "DMD")
     assert page.locator(".lora-weight").input_value() == "0.35"
+
+
+def test_lora_manage_list_matches_dropdown_order(page, server):
+    """The "LoRA configuration" list reads in the same order as the LoRA
+    dropdowns: case-insensitive, bare names before subdirectory names. The
+    server's file order used to be a case-sensitive sort, so "Beta" listed
+    above "alpha" in the dialog while the dropdown showed the reverse."""
+    base, root = server
+    for rel in ["beta", "Alpha", "delta", "sub/Gamma"]:
+        p = root / "loras" / "sdxl" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.with_suffix(".safetensors").write_bytes(b"")
+    page.goto(base)
+    page.wait_for_function("state.loras.length === 4")
+    # the server's own order is already case-insensitive
+    assert page.evaluate("state.loras") == ["Alpha", "beta", "delta", "sub/Gamma"]
+
+    page.click("#lora-add")
+    combo_open(page, page.locator(".lora-row .lora-name"))
+    dropdown = page.eval_on_selector_all(
+        ".lora-row .combo-list.open .combo-item",
+        "els => els.map((e) => e.dataset.value)")
+
+    page.click("#lora-manage")
+    page.wait_for_function(
+        "document.getElementById('dialog-title').textContent === 'LoRA configuration'"
+    )
+    rows = page.eval_on_selector_all(
+        "#dialog-body .preset-manage-name", "els => els.map((e) => e.textContent)")
+    assert rows == ["Alpha", "beta", "delta", "sub/Gamma"]
+    assert rows == dropdown

@@ -356,9 +356,9 @@ function styleOptions(selected) {
   }
   const out = [];
   for (const [g, names] of [...groups.entries()].sort((a, b) =>
-    a[0].localeCompare(b[0])
+    nameOrder(a[0], b[0])
   )) {
-    names.sort((a, b) => a.localeCompare(b));
+    names.sort(nameOrder);
     names.forEach((n) => out.push({ value: n, text: n, group: g || undefined }));
   }
   if (selected && !state.styles.some((s) => s.name === selected)) {
@@ -465,11 +465,11 @@ function openStyleDialog(existing, onClose = null) {
 // dropdowns use. `items` = [{name, group}] (already filtered); returns
 // [{header}] and [{item}] entries in display order.
 function groupManageRows(items) {
-  const byName = (a, b) => a.name.localeCompare(b.name);
+  const byName = (a, b) => nameOrder(a.name, b.name);
   const out = [];
   items.filter((p) => !p.group).sort(byName).forEach((p) => out.push({ item: p }));
   const groups = [...new Set(items.map((p) => p.group).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
+    .sort(nameOrder);
   for (const g of groups) {
     out.push({ header: g });
     items.filter((p) => p.group === g).sort(byName)
@@ -614,7 +614,13 @@ function openLoraManage() {
     const shown = state.loras.filter((n) => !filter || n.toLowerCase().includes(filter));
     if (!state.loras.length) list.append(el("div", { class: "muted" }, "no LoRAs yet"));
     else if (!shown.length) list.append(el("div", { class: "muted" }, "no matches"));
-    shown.forEach((n) => {
+    // order == the LoRA dropdowns' (pathGroupOptions: bare names first, then
+    // one directory after another, case-insensitive) -- the raw /api/loras
+    // order is a file sort and would read differently
+    for (const o of pathGroupOptions(
+      shown.map((n) => ({ value: n, text: n }))
+    )) {
+      const n = o.value;
       const nameEl = el("span", { class: "preset-manage-name" }, n);
       // the LoRA's rating as coloured stars (same classes as the dropdown
       // items, so list and dropdowns read identically)
@@ -623,7 +629,7 @@ function openLoraManage() {
       const edit = el("button", { class: "mini icon", type: "button", title: "edit" }, "✎");
       edit.onclick = () => { closeDialog(); openLoraDialog(n, openLoraManage); };
       list.append(el("div", { class: "preset-manage-row" }, nameEl, edit));
-    });
+    }
   };
   render();
   openDialog("LoRA configuration", el("div", { class: "preset-manage-wrap" }, list), null, "Close",
@@ -2216,13 +2222,13 @@ function fillPresetSelect(sel) {
   // combobox's placeholder, not a real option.
   const opts = [];
   state.presets.filter((p) => !p.group)
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => nameOrder(a.name, b.name))
     .forEach((p) => opts.push({ value: presetKey(p), text: p.name }));
   const groups = [...new Set(state.presets.map((p) => p.group).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
+    .sort(nameOrder);
   for (const g of groups) {
     state.presets.filter((p) => p.group === g)
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => nameOrder(a.name, b.name))
       .forEach((p) => opts.push({ value: presetKey(p), text: p.name, group: g }));
   }
   sel.setOptions(opts);

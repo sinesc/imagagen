@@ -230,12 +230,13 @@ class UpscalerManager:
 
     # --- discovery ---
     def _scan(self) -> dict[str, Path]:
-        from .models import _walk_files
+        from .models import _walk_files, name_sort_key
 
         out: dict[str, Path] = {}
         if not self._dir.is_dir():
             return out
-        for f in sorted(_walk_files(self._dir, UPSCALER_SUFFIXES)):
+        for f in sorted(_walk_files(self._dir, UPSCALER_SUFFIXES),
+                        key=name_sort_key):
             rel = f.relative_to(self._dir).with_suffix("").as_posix()
             # built-in ids win: a model file may never shadow them
             if rel not in BUILTIN_UPSCALERS:

@@ -166,20 +166,21 @@ class PresetStore:
         return self.dir / f"{preset_stem(group, name)}.json"
 
     def _scan(self) -> list[tuple[Path, Preset]]:
-        """(file, preset) of every loadable preset file, in filename order.
+        """(file, preset) of every loadable preset file, in case-insensitive
+        filename order.
 
         The file is kept alongside the preset: a legacy file's name need not
         match what preset_stem() would produce for it."""
         out: list[tuple[Path, Preset]] = []
         if self.dir.is_dir():
-            for f in sorted(self.dir.glob("*.json")):
+            for f in sorted(self.dir.glob("*.json"), key=lambda p: p.name.lower()):
                 p = self._load(f)
                 if p is not None:
                     out.append((f, p))
         return out
 
     def all(self) -> list[Preset]:
-        """Every loadable preset, in filename order."""
+        """Every loadable preset, in case-insensitive filename order."""
         with self._lock:
             return [p for _, p in self._scan()]
 

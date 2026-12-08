@@ -391,13 +391,14 @@ class Canvas:
 
     # --- brushes ---
     def list_brushes(self) -> list[str]:
-        """'circle' plus every greyscale png (by file stem), the provided
-        defaults (res/brushes/) first, then the user's (user/brushes/);
-        a name in both folders is listed once (the default file wins)."""
+        """'circle' plus every greyscale png (by file stem, case-insensitive
+        order), the provided defaults (res/brushes/) first, then the user's
+        (user/brushes/); a name in both folders is listed once (the default
+        file wins)."""
         names = ["circle"]
         seen: set[str] = set()
         for d in self._brush_dirs():
-            for p in sorted(d.iterdir()):
+            for p in sorted(d.iterdir(), key=lambda x: x.name.lower()):
                 if p.suffix.lower() == ".png" and p.is_file() \
                         and p.stem not in seen:
                     names.append(p.stem)

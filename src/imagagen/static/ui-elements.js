@@ -236,13 +236,19 @@ function makeCombobox(root, options, cfg = {}) {
   return root;
 }
 
+// The single ordering rule for every user-visible list (dropdowns, preset/
+// style/LoRA management dialogs): locale-aware collation with case ignored,
+// so a list built from the server's file order reads identically to a
+// sorted dropdown (a plain string compare puts "Beta" before "alpha").
+const nameOrder = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
+
 // The combobox equivalent of an <optgroup> for path-like names: options whose
 // text is a relative path get grouped by its directory ("g/s/name" -> group
 // "g/s", item "name"), so the closed field shows the bare name and the list
 // shows the directory as a section header. Texts without a directory stay in
-// the (first) ungrouped section. Order: ungrouped first, groups by
-// localeCompare, items by localeCompare within a group (same convention as
-// the style/preset dropdowns).
+// the (first) ungrouped section. Order: ungrouped first, groups by nameOrder,
+// items by nameOrder within a group (same convention as the style/preset
+// dropdowns).
 function pathGroupOptions(options) {
   const ungrouped = [];
   const groups = new Map(); // directory -> options
@@ -253,10 +259,10 @@ function pathGroupOptions(options) {
     if (!groups.has(dir)) groups.set(dir, []);
     groups.get(dir).push({ ...o, text: o.text.slice(i + 1) });
   }
-  const byText = (a, b) => a.text.localeCompare(b.text);
+  const byText = (a, b) => nameOrder(a.text, b.text);
   const out = [...ungrouped].sort(byText);
   for (const [dir, opts] of [...groups.entries()].sort((a, b) =>
-    a[0].localeCompare(b[0])
+    nameOrder(a[0], b[0])
   ))
     [...opts].sort(byText).forEach((o) => out.push({ ...o, group: dir }));
   return out;

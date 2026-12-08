@@ -26,9 +26,19 @@ log = logging.getLogger(__name__)
 _MODEL_SUFFIXES = (".safetensors", ".ckpt", ".gguf")
 
 
+def name_sort_key(p: Path) -> str:
+    """Sort key for every user-visible discovery listing: case-insensitive,
+    so the server's order matches the case-insensitive ordering the UI
+    dropdowns and management dialogs use (a plain ``sorted()`` puts
+    ``"Beta"`` before ``"alpha"``).
+    """
+    return str(p).lower()
+
+
 def _walk_files(base: Path,
                 suffixes: tuple[str, ...] = _MODEL_SUFFIXES) -> list[Path]:
-    """All files with one of ``suffixes`` under ``base``, recursive.
+    """All files with one of ``suffixes`` under ``base``, recursive, in
+    case-insensitive path order (see :func:`name_sort_key`).
 
     An explicit scandir-style walk instead of ``rglob``: since Python 3.13,
     ``**`` does NOT descend into symlinked directories (it used to), so a
@@ -40,7 +50,7 @@ def _walk_files(base: Path,
 
     def walk(d: Path) -> None:
         try:
-            entries = sorted(d.iterdir())
+            entries = sorted(d.iterdir(), key=name_sort_key)
         except OSError:
             return  # vanished/unreadable dir: skip
         for e in entries:
@@ -75,13 +85,15 @@ def _discover_loras(config, family: str | None = None) -> list[tuple[str, str, P
     if not loras_dir.is_dir():
         return out
     subs = ([loras_dir / family] if family is not None
-            else [sub for sub in sorted(loras_dir.iterdir()) if sub.is_dir()])
+            else [sub for sub in sorted(loras_dir.iterdir(), key=name_sort_key)
+                  if sub.is_dir()])
     for sub in subs:
         if not sub.is_dir():
             continue
         files = _walk_files(sub)
-        files = sorted(f for f in files if f.suffix == ".safetensors") + \
-            sorted(f for f in files if f.suffix == ".ckpt")
+        files = sorted((f for f in files if f.suffix == ".safetensors"),
+                       key=name_sort_key) + \
+            sorted((f for f in files if f.suffix == ".ckpt"), key=name_sort_key)
         for f in files:
             out.append((f.relative_to(sub).with_suffix("").as_posix(),
                         f.name, f))
@@ -324,8 +336,8 @@ class ModelRegistry:
             fam_dir = self.config.models_dir / family
             if not fam_dir.is_dir():
                 continue
-            files = sorted(f for f in _walk_files(fam_dir)
-                           if f.suffix in suffixes)
+            files = sorted((f for f in _walk_files(fam_dir)
+                            if f.suffix in suffixes), key=name_sort_key)
             for f in files:
                 rel = f.relative_to(fam_dir).with_suffix("").as_posix()
                 models.append(ModelInfo(id=rel, name=rel, path=f,
