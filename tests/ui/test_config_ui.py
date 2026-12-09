@@ -15,6 +15,7 @@ from conftest import (
     combo_seq,
     manage_list,
     manage_rows,
+    set_input,
     wait_until,
 )
 
@@ -572,6 +573,86 @@ def test_preset_clone_prefills_new_preset(page, server):
     assert src["width"] == 768 and copy["width"] == 512
 
     page.click("#dialog-ok")
+    wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
+
+
+def test_new_preset_dialog_prefilled_from_main_ui(page, server):
+    """"+ New preset" starts from the current form: every field carries the
+    value the main UI holds right now, while all enable checkboxes stay
+    unchecked (nothing is applied unless the user ticks it)."""
+    base, root = server
+    (root / "loras" / "sdxl").mkdir(parents=True, exist_ok=True)
+    for n in ("alpha", "beta"):
+        (root / "loras" / "sdxl" / f"{n}.safetensors").write_bytes(b"")
+    _open(page, base, "state.loras.length >= 2")
+
+    # inpaint mode so denoise/mask padding/oversample are editable
+    page.select_option("#mode", "inpaint_masked")
+    for sel, val in (("#width", "832"), ("#height", "1024"), ("#steps", "30"),
+                     ("#cfg", "3.5"), ("#seed", "1234"), ("#batch", "2"),
+                     ("#denoise", "0.6"), ("#mask-padding", "16"),
+                     ("#oversample", "1.5")):
+        set_input(page, sel, val)
+    page.select_option("#rotation", "90")
+    page.select_option("#sampler", "Euler a")
+    page.select_option("#scheduler", "Karras")
+    page.click("#lora-add")
+    combo_pick(page, page.locator("#loras .lora-row").last, "alpha")
+    set_input(page, "#loras .lora-row:last-child .lora-weight", "0.7")
+    page.click("#lora-add")
+    combo_pick(page, page.locator("#loras .lora-row").last, "beta")
+    # a switched-off LoRA is not part of a preset (preset rows have no toggle)
+    page.locator("#loras .lora-row").last.locator("button.lora-toggle").click()
+    page.evaluate("state.outpaintPlacement = { x: 0.25, y: 0.75 }")
+
+    page.click("#preset-manage")
+    page.click("text=+ New preset")
+    wait_until(lambda: page.locator("#dialog-title").inner_text() == "New preset")
+    box = page.locator(".preset-dialog")
+
+    def val(key):
+        return page.evaluate(
+            "document.querySelector"
+            f"('.preset-row:has(#preset-cb-{key}) .preset-val').value")
+
+    # name and group stay empty, no field is enabled
+    assert box.locator("label input").first.input_value() == ""
+    assert box.locator("label").nth(1).locator("input").input_value() == ""
+    assert not any(box.locator(".preset-cb").evaluate_all("els => els.map(e => e.checked)"))
+
+    assert val("model_config_name") == "Mock Model"
+    assert val("width") == "832" and val("height") == "1024"
+    assert val("rotation") == "90"
+    assert val("steps") == "30" and val("cfg") == "3.5"
+    assert val("seed") == "1234" and val("batch") == "2"
+    assert val("sampler") == "Euler a" and val("scheduler") == "Karras"
+    assert val("mode") == "inpaint_masked"
+    assert val("denoise") == "0.6" and val("mask_padding") == "16"
+    assert val("oversample") == "1.5"
+    assert val("placement_x") == "0.25" and val("placement_y") == "0.75"
+    # only the enabled LoRA is listed
+    lrow = box.locator(".preset-row:has(#preset-cb-loras)")
+    assert lrow.locator(".lora-row").count() == 1
+    assert lrow.locator(".lora-name").evaluate("e => e.value") == "alpha"
+    assert lrow.locator(".lora-weight").input_value() == "0.7"
+
+    # saving keeps the prefilled values but stores only the ticked ones as
+    # applied (the unticked values are still in the file, just not applied)
+    box.locator("label input").first.fill("From UI")
+    box.locator(".preset-row:has(#preset-cb-width) .preset-cb").check()
+    box.locator(".preset-row:has(#preset-cb-loras) .preset-cb").check()
+    page.click("#dialog-ok")
+    wait_until(lambda: page.locator("#dialog-title").inner_text() == "Setting presets")
+    with httpx.Client(base_url=base, timeout=10) as c:
+        p = c.get("/api/presets/from-ui").json()["preset"]
+    assert p["width"] == 832 and p["controls"]["width"] is True
+    assert p["loras"] == [["alpha", 0.7]] and p["controls"]["loras"] is True
+    assert p["height"] == 1024 and p["controls"]["height"] is False
+    assert p["sampler"] == "Euler a" and p["controls"]["sampler"] is False
+    assert p["mode"] == "inpaint_masked" and p["controls"]["mode"] is False
+    assert p["placement_x"] == 0.25 and p["placement_y"] == 0.75
+
+    page.click("#dialog-ok")  # close the management list
     wait_until(lambda: page.evaluate("document.getElementById('dialog').hidden"))
 
 

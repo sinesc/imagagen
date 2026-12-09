@@ -2436,10 +2436,47 @@ function uniquePresetName(base, group) {
   }
 }
 
+// "New preset" starts from the current main UI: every field is prefilled
+// with what the form holds right now, so the user only has to tick the
+// checkboxes of the settings the preset should carry. The checkboxes stay
+// unchecked (an empty `controls`), so nothing is applied unless enabled.
+function currentUiPreset() {
+  const int = (id) => {
+    const n = parseInt($(id).value, 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  const flt = (id) => {
+    const n = parseFloat($(id).value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const entry = state.entries.find((e) => e.id === $("model").value) || null;
+  return {
+    model_config_name: entry ? entry.name : null,
+    width: int("width"),
+    height: int("height"),
+    rotation: int("rotation"),
+    steps: int("steps"),
+    cfg: flt("cfg"),
+    seed: int("seed"),
+    batch: int("batch"),
+    // "" is the main dropdowns' real "Model default" value
+    sampler: $("sampler").value || "",
+    scheduler: $("scheduler").value || "",
+    mode: $("mode").value || "generate",
+    denoise: flt("denoise"),
+    mask_padding: int("mask-padding"),
+    oversample: flt("oversample"),
+    placement_x: state.outpaintPlacement.x,
+    placement_y: state.outpaintPlacement.y,
+    // preset LoRA rows have no enable toggle, so only the active ones
+    loras: getLoras().filter((x) => x[2]).map(([n, w]) => [n, w]),
+  };
+}
+
 // isClone: the fields come from `existing` but the dialog creates a NEW
 // preset (no old_name, so the source is kept and the name is made unique)
 function openPresetDialog(existing, onClose = null, isClone = false) {
-  const p = existing || {};
+  const p = existing || currentUiPreset();
   const controls = p.controls || {};
   const nameIn = el("input", { type: "text", maxlength: "120" });
   nameIn.value = isClone ? uniquePresetName(`${p.name} copy`, p.group) : (p.name || "");
