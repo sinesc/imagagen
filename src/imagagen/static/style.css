@@ -481,6 +481,15 @@ button.danger:hover { background: #a33; }
   background: #1a5fb4;
   border-color: #1a5fb4;
 }
+/* the zoom readout reserves its widest text: an empty label that suddenly
+   reads "316%" would widen the toolbar row and re-wrap it (flex-wrap), which
+   resizes the canvas holder AFTER the first image was fitted -- a window
+   where the canvas box and the view transform disagree and clicks land at
+   the wrong canvas px. The reserved width keeps the row stable. */
+#zoom-label {
+  min-width: 3.5em;
+  text-align: right;
+}
 #toolbar .sep {
   width: 1px;
   align-self: stretch;
@@ -833,6 +842,7 @@ button.danger:hover { background: #a33; }
 #dialog-body .res-fit-block input[type="color"] {
   width: 28px; height: 1.5rem; padding: 0;
 }
+
 
 /* model configuration dialog: name/model labels + per-mode fieldsets */
 .cfg-dialog {

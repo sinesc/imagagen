@@ -33,6 +33,10 @@ const view = {
   crop: null, // {sx, sy, ex, ey} raw canvas px of the crop tool's drag; the
   // region used is its clamped intersection with the image (cropRect). The
   // copy tool drags the same rectangle (commitCrop dispatches on the tool)
+  adjust: null, // offscreen canvas: the Adjust dialog's live preview of
+  // view.base, drawn in place of the image while the dialog is open (app.js
+  // sets it via setAdjustPreview). Purely visual -- view.base, the mask and
+  // the server's copy are untouched.
   clip: null, // the copied area: {img, w, h} -- img is an offscreen canvas
   // (w x h, opaque) taken from view.base; paste drops it as a floating
   // selection. In-memory only: it survives entity switches, not a reload
@@ -117,7 +121,8 @@ function viewRedraw() {
   ctx.imageSmoothingEnabled = view.scale < 4; // crisp pixels up close
   ctx.translate(view.ox, view.oy);
   ctx.scale(view.scale, view.scale);
-  if (view.base) ctx.drawImage(view.base, 0, 0);
+  if (view.adjust) ctx.drawImage(view.adjust, 0, 0, view.w, view.h);
+  else if (view.base) ctx.drawImage(view.base, 0, 0);
   // a mask stroke (add or erase) and smudge each draw their own full copy
   // of the mask inside drawStrokePreview (add: base + new, erase: capped,
   // smudge: base on top of the working image); drawing the base mask
@@ -148,6 +153,68 @@ function viewRedraw() {
   // the thumbnail hover preview mirrors this view (match-the-canvas layout),
   // so a zoom/pan change re-applies its placement (app.js; no-op when hidden)
   if (window.thumbPreviewLayout) window.thumbPreviewLayout();
+}
+
+// ---------------- adjust live preview ----------------
+// The Adjust dialog (app.js) shows its effect on the canvas while it is
+// open. The pixel math mirrors imagagen/adjust.py exactly (temperature gains
+// -> brightness -> contrast around mid-grey -> saturation toward luma), so
+// the preview and the server's result agree within 1 LSB per channel.
+
+// the preview never needs more than this many pixels: a huge canvas is
+// downscaled for the preview (the confirm run works on the full resolution)
+const ADJUST_MAX_PREVIEW_PX = 2000000;
+
+// channel gains of a colour temperature (-100..100, positive = warmer)
+const adjustGains = (t) => {
+  const w = t / 100;
+  return [1 + 0.28 * w, 1 - 0.05 * w, 1 - 0.28 * w];
+};
+
+// in-place colour adjust of an ImageData buffer (Uint8Clamped: the writes
+// clamp and round, matching numpy's clip + round on the server)
+function applyAdjust(data, p) {
+  const [gr, gg, gb] = adjustGains(p.temperature);
+  const b = p.brightness, c = p.contrast, s = p.saturation;
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i] * gr, g = data[i + 1] * gg, bl = data[i + 2] * gb;
+    r *= b; g *= b; bl *= b;
+    r = (r - 128) * c + 128;
+    g = (g - 128) * c + 128;
+    bl = (bl - 128) * c + 128;
+    if (s !== 1) {
+      const lum = r * 0.299 + g * 0.587 + bl * 0.114;
+      r = lum + (r - lum) * s;
+      g = lum + (g - lum) * s;
+      bl = lum + (bl - lum) * s;
+    }
+    data[i] = r; data[i + 1] = g; data[i + 2] = bl;
+  }
+}
+
+// Rebuild the live preview from view.base with params p (null clears it).
+// Called on every slider move (rAF-throttled by the dialog), so the pass runs
+// on a capped preview size and is stretched back to the image size on draw.
+function setAdjustPreview(p) {
+  if (!p || !view.has || !view.base) {
+    view.adjust = null;
+    viewRedraw();
+    return;
+  }
+  const cap = ADJUST_MAX_PREVIEW_PX / (view.w * view.h);
+  const k = cap < 1 ? Math.sqrt(cap) : 1;
+  const pw = Math.max(1, Math.round(view.w * k));
+  const ph = Math.max(1, Math.round(view.h * k));
+  const c = document.createElement("canvas");
+  c.width = pw;
+  c.height = ph;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(view.base, 0, 0, pw, ph);
+  const img = ctx.getImageData(0, 0, pw, ph);
+  applyAdjust(img.data, p);
+  ctx.putImageData(img, 0, 0);
+  view.adjust = c;
+  viewRedraw();
 }
 
 // decoded mask PNG (greyscale, luminance = value) -> value canvas
@@ -491,6 +558,7 @@ async function viewRefresh() {
   view.outDrag = null; // an in-flight placement drag rides on the OLD geometry
   view.selDrag = null;
   view.crop = null;
+  view.adjust = null; // an open Adjust dialog's preview died with the old image
   cancelSync();
   view.has = ri.ok;
   if (!view.has) {
@@ -2352,7 +2420,17 @@ function abortCrop() {
 // ---------------- input ----------------
 
 function canvasPoint(e) {
-  const r = cv().getBoundingClientRect();
+  const c = cv();
+  // The holder box can change WITHOUT a window resize (a toolbar re-wrap when
+  // the zoom readout gets its text, the sidebar drag, a late ui-state
+  // restore), and the ResizeObserver only re-sizes the backing store on the
+  // NEXT frame. Until then the bitmap is CSS-clamped to the new box, so the
+  // screen <-> canvas mapping drifts and a click lands at the wrong canvas
+  // px. Heal the backing store here (viewResize redraws) before mapping.
+  const box = c.getBoundingClientRect();
+  if (Math.abs(box.width * view.dpr - c.width) > 1 ||
+      Math.abs(box.height * view.dpr - c.height) > 1) viewResize();
+  const r = c.getBoundingClientRect();
   const mx = e.clientX - r.left;
   const my = e.clientY - r.top;
   view.cursor = [mx, my]; // screen px: the brush outline stays under the mouse
