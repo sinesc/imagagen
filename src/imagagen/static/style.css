@@ -843,6 +843,23 @@ button.danger:hover { background: #a33; }
   width: 28px; height: 1.5rem; padding: 0;
 }
 
+/* adjust dialog: one slider row per knob, live value under the caption
+   (#dialog-body label stacks by default, so caption / slider / value) */
+.adjust-dialog { display: flex; flex-direction: column; gap: 0.55rem; }
+#dialog-body .adjust-dialog label b { color: #eee; font-size: 0.85rem; }
+#dialog-body .adj-foot { display: flex; justify-content: flex-end; }
+
+/* the Adjust dialog previews its effect on the canvas BEHIND the dialog, so
+   the backdrop is not dimmed at all (a dimmed backdrop would darken exactly
+   the pixels the user is judging) and the box docks to the right edge, narrow
+   enough to leave the image visible. The overlay still covers the viewport,
+   so the dialog stays modal -- only the darkening is gone. */
+#dialog.live {
+  background: transparent;
+  justify-content: flex-end;
+  padding: 1rem 1.25rem;
+}
+#dialog.live #dialog-box { width: min(340px, 80vw); }
 
 /* model configuration dialog: name/model labels + per-mode fieldsets */
 .cfg-dialog {

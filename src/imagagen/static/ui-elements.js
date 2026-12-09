@@ -309,6 +309,10 @@ function openDialog(title, body, onOk, okText = "Save", onClose = null, onFilter
   // list dialogs (they have the quick-filter) pin the title row and the
   // actions and scroll only their item list (.list in style.css)
   $("dialog-box").classList.toggle("list", !!onFilter);
+  // .live (Adjust dialog: transparent backdrop so the canvas preview stays
+  // visible) belongs to ONE dialog -- cleared here so a dialog opened on top
+  // of it can never inherit it
+  $("dialog").classList.remove("live");
   $("dialog-title").textContent = title;
   const f = $("dialog-filter");
   f.innerHTML = "";

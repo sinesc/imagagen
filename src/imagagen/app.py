@@ -19,6 +19,7 @@ from PIL import Image, PngImagePlugin
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import memdbg, metadata, wildcards
+from .adjust import adjust_array
 from .backends import (
     PHASE_REFERENCE,
     PHASE_REFERENCE_DONE,
@@ -377,6 +378,17 @@ class ResizeBody(BaseModel):
         if v not in ("cover", "fit"):
             raise ValueError("scaling must be 'cover' or 'fit'")
         return v
+
+
+class AdjustBody(BaseModel):
+    """Colour adjustment of the displayed image (Adjust dialog). Same limits
+    as the dialog's sliders and as ``AdjustSettings`` in uistate.py."""
+
+    brightness: float = Field(default=1.0, ge=0.5, le=2.0)
+    contrast: float = Field(default=1.0, ge=0.5, le=2.0)
+    saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    # -100 = cooler, 0 = neutral, +100 = warmer
+    temperature: float = Field(default=0.0, ge=-100.0, le=100.0)
 
 
 class ReferenceCaptionBody(BaseModel):
@@ -1648,6 +1660,51 @@ def create_app(
             "resize_image_id": eid,
             "prev_url": f"/api/canvas/image.png?id={prev_id}",
             "resize_url": f"/api/canvas/image.png?id={eid}",
+            "width": new_w,
+            "height": new_h,
+        }
+
+    # --- adjust ---
+
+    @app.post("/api/adjust")
+    def canvas_adjust(body: AdjustBody) -> dict:
+        """Colour-adjust the displayed image into a NEW canvas entity.
+        Crop-style: the pre-adjust image stays pinned as a restorable
+        thumbnail, the result becomes current. Applies to the WHOLE image and
+        carries the mask over unchanged. Runs synchronously; no GPU lock is
+        required (pure numpy/PIL)."""
+        if not canvas.has_image():
+            return JSONResponse({"error": "canvas is empty"}, status_code=400)
+        src = canvas.image
+        mask = canvas.mask
+        assert src is not None and mask is not None
+        src_info = canvas.entity_info(canvas.current_id()) or {}
+
+        try:
+            out_arr = adjust_array(src, body.brightness, body.contrast,
+                                   body.saturation, body.temperature)
+        except Exception as e:
+            log.exception("adjust failed (%dx%d)", src.shape[1], src.shape[0])
+            return JSONResponse({"error": f"{type(e).__name__}: {e}"},
+                                status_code=500)
+
+        pnginfo = PngImagePlugin.PngInfo()
+        for k, v in src_info.items():
+            pnginfo.add_text(k, v)
+        buf = BytesIO()
+        Image.fromarray(out_arr).save(buf, format="PNG", pnginfo=pnginfo)
+        new_h, new_w = out_arr.shape[:2]
+        try:
+            prev_id, eid = canvas.import_adjusted(buf.getvalue(), src_info,
+                                                 mask.copy())
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return {
+            "ok": True,
+            "prev_image_id": prev_id,
+            "adjust_image_id": eid,
+            "prev_url": f"/api/canvas/image.png?id={prev_id}",
+            "adjust_url": f"/api/canvas/image.png?id={eid}",
             "width": new_w,
             "height": new_h,
         }

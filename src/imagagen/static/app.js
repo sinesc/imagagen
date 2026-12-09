@@ -37,6 +37,11 @@ const state = {
   // default to the current canvas size on first open)
   resize: { width: 0, height: 0, scaling: "cover", color: "#ffffff",
             autoColor: false, offset: 0 },
+  // last-used Adjust dialog settings (persisted in ui-state; the dialog
+  // reads them on open, a successful adjust writes them back). Neutral
+  // defaults: 1/1/1 and temperature 0 (see imagagen/adjust.py for the
+  // semantics of each knob)
+  adjust: { brightness: 1, contrast: 1, saturation: 1, temperature: 0 },
   // the preset currently matching the form: {name, keys} where keys are its
   // enabled control keys. While set, the preset stays selected; a user edit of
   // any covered field clears it (clearActivePreset).
@@ -1047,9 +1052,11 @@ function renderThumbs() {
           ? `crop${dims} (click to restore)`
           : t.upscale
             ? `upscaled image${dims} (click to restore)`
-            : t.upload
-            ? `uploaded image${dims} (click to restore)`
-            : `#${i} seed ${t.seed}${dims}`;
+            : t.adjust
+              ? `adjusted image${dims} (click to restore)`
+              : t.upload
+                ? `uploaded image${dims} (click to restore)`
+                : `#${i} seed ${t.seed}${dims}`;
     };
     image.onload = setTitle;
     setTitle(); // dimensions unknown yet: seed-only title until the decode lands
@@ -1601,6 +1608,110 @@ async function openResizeDialog() {
       return false;
     }
   }, "Resize");
+}
+
+// ---------------- adjust (toolbar dialog, live preview) ----------------
+// The current canvas image is colour-adjusted into a NEW entity server-side
+// (POST /api/adjust, pure numpy/PIL). While the dialog is open the effect is
+// previewed ON the canvas (canvas.js setAdjustPreview, same math as
+// imagagen/adjust.py) with the dialog docked to the right and the backdrop
+// undimmed, so the image stays visible at full brightness. Confirming is the
+// crop flow: the pre-adjust image stays a restorable thumbnail.
+
+// what the dialog's Reset button restores -- NOT the values it opened with
+// (those are the persisted last-used ones)
+const ADJUST_NEUTRAL = { brightness: 1, contrast: 1, saturation: 1,
+                         temperature: 0 };
+
+function addAdjustThumbs(r) {
+  if (!state.thumbs.some((t) => t.image_id === r.prev_image_id)) {
+    state.thumbs.push({ image_id: r.prev_image_id, url: r.prev_url,
+                        adjust: true });
+  }
+  state.thumbs.push({ image_id: r.adjust_image_id, url: r.adjust_url,
+                      adjust: true });
+  state.currentThumb = state.thumbs.length - 1;
+  currentEntityId = r.adjust_image_id;
+  renderThumbs();
+}
+
+async function openAdjustDialog() {
+  if (!view.has) { setStatus("Nothing to adjust yet", true); return; }
+  const a = state.adjust;
+  const rows = []; // [key, slider, value label]
+  // 1.00-style for the float sliders, a plain integer for temperature
+  const fmt = (key, v) =>
+    key === "temperature" ? String(Math.round(+v)) : (+v).toFixed(2);
+  const row = (label, key, min, max, step, title) => {
+    const inp = el("input", { class: `adj-${key}`, type: "range",
+      min: String(min), max: String(max), step: String(step),
+      value: String(a[key]), title });
+    const out = el("b", {}, fmt(key, inp.value));
+    inp.addEventListener("input", () => {
+      out.textContent = fmt(key, inp.value);
+      schedulePreview();
+    });
+    rows.push([key, inp, out]);
+    return el("label", {}, label, inp, out);
+  };
+
+  const body = el("div", { class: "adjust-dialog" },
+    row("Brightness", "brightness", 0.5, 2, 0.01,
+        "multiplies every channel (1 = unchanged)"),
+    row("Contrast", "contrast", 0.5, 2, 0.01,
+        "spreads or compresses the values around mid-grey (1 = unchanged)"),
+    row("Saturation", "saturation", 0, 2, 0.01,
+        "0 = greyscale, 1 = unchanged, above 1 = more colourful"),
+    row("Temperature", "temperature", -100, 100, 1,
+        "colour temperature: + warmer, - cooler"),
+    el("div", { class: "adj-foot" },
+      el("button", { class: "mini adj-reset", type: "button",
+        title: "Reset all sliders to neutral" }, "Reset")));
+
+  const params = () => Object.fromEntries(
+    rows.map(([key, inp]) => [key, parseFloat(inp.value)]));
+  // rAF-throttled: a slider drag fires faster than a canvas-wide pass can run
+  let raf = 0;
+  const schedulePreview = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      setAdjustPreview(params());
+    });
+  };
+  body.querySelector(".adj-reset").onclick = () => {
+    for (const [key, inp, out] of rows) {
+      inp.value = String(ADJUST_NEUTRAL[key]);
+      out.textContent = fmt(key, inp.value);
+    }
+    schedulePreview();
+  };
+  schedulePreview(); // opens with the persisted values already applied
+
+  openDialog("Adjust", body, async () => {
+    const p = params();
+    try {
+      await forceSync(); // the server adjusts OUR current image
+      const resp = await api("/api/adjust", p);
+      state.adjust = p;
+      scheduleSaveUiState(0);
+      addAdjustThumbs(resp);
+      await viewRefresh(); // (re)loads the result, clearing the preview
+      setStatus(`Adjusted ${resp.width}\u00d7${resp.height}`);
+      return true;
+    } catch (e) {
+      dialogError(`adjust failed: ${e.message}`);
+      return false;
+    }
+  }, "Adjust", () => {
+    // every close path (Cancel button, Escape, backdrop click) drops the
+    // preview and the transparent-backdrop class
+    setAdjustPreview(null);
+    $("dialog").classList.remove("live");
+  });
+  // no dimming backdrop (the preview on the canvas must stay visible), box
+  // docked to the right -- see #dialog.live in style.css
+  $("dialog").classList.add("live");
 }
 
 function setGenerating(on) {
@@ -2925,6 +3036,7 @@ function wireToolbar() {
   $("seg-run").onclick = () => openSegDialog();
   $("btn-upscale").onclick = () => openUpscaleDialog();
   $("btn-resize").onclick = () => openResizeDialog();
+  $("btn-adjust").onclick = () => openAdjustDialog();
   $("rotation").onchange = () => { onUserFieldChange("rotation"); scheduleSaveUiState(0); };
   $("zoom-in").onclick = () => zoomCenter(1.25);
   $("zoom-out").onclick = () => zoomCenter(0.8);
@@ -3345,6 +3457,13 @@ function readUiState() {
       scaling: state.resize.scaling, color: state.resize.color,
       auto_color: state.resize.autoColor, offset: state.resize.offset,
     },
+    // last-used Adjust dialog settings (keys match the server's
+    // AdjustSettings model / the /api/adjust body)
+    adjust: {
+      brightness: state.adjust.brightness, contrast: state.adjust.contrast,
+      saturation: state.adjust.saturation,
+      temperature: state.adjust.temperature,
+    },
     // sidebar (control panel) width set by dragging its right border
     sidebar_width: Math.round($("controls").getBoundingClientRect().width),
   };
@@ -3446,6 +3565,15 @@ function applyUiState(st) {
     if (typeof rs.color === "string") sr.color = rs.color;
     if (typeof rs.auto_color === "boolean") sr.autoColor = rs.auto_color;
     if (Number.isInteger(rs.offset)) sr.offset = rs.offset;
+  }
+  // Adjust dialog: four plain numbers, same pattern as the knobs above
+  // (the server's AdjustSettings model re-checks the ranges)
+  if (st.adjust && typeof st.adjust === "object") {
+    const sa = state.adjust, adj = st.adjust;
+    if (Number.isFinite(adj.brightness)) sa.brightness = adj.brightness;
+    if (Number.isFinite(adj.contrast)) sa.contrast = adj.contrast;
+    if (Number.isFinite(adj.saturation)) sa.saturation = adj.saturation;
+    if (Number.isFinite(adj.temperature)) sa.temperature = adj.temperature;
   }
 }
 
@@ -3772,6 +3900,7 @@ document.addEventListener("keydown", (e) => {
   else if ((e.key === "t" || e.key === "T") && $("dialog").hidden) $("seg-run").onclick(); // guarded: while a dialog is open T must not re-open / reset it
   else if ((e.key === "u" || e.key === "U") && $("dialog").hidden) $("btn-upscale").onclick(); // guarded: same for the Upscale dialog
   else if ((e.key === "i" || e.key === "I") && $("dialog").hidden) $("btn-resize").onclick(); // guarded: same for the Resize dialog
+  else if ((e.key === "a" || e.key === "A") && $("dialog").hidden) $("btn-adjust").onclick(); // guarded: same for the Adjust dialog
   else if (e.key === "f" || e.key === "F") viewFit();
   // Esc aborts an in-flight rectangle first, else discards the floating
   // selection; Enter applies it (both only while no dialog is open)

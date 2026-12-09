@@ -132,6 +132,17 @@ class ResizeSettings(BaseModel):
         return v
 
 
+class AdjustSettings(BaseModel):
+    """Last-used Adjust dialog settings (same defaults and limits as
+    ``AdjustBody`` in app.py, which mirrors the dialog's own sliders)."""
+
+    brightness: float = Field(default=1.0, ge=0.5, le=2.0)
+    contrast: float = Field(default=1.0, ge=0.5, le=2.0)
+    saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    # -100 = cooler, 0 = neutral, +100 = warmer
+    temperature: float = Field(default=0.0, ge=-100.0, le=100.0)
+
+
 class UiState(BaseModel):
     """The UI form fields, with the same limits as the HTML inputs.
 
@@ -229,6 +240,9 @@ class UiState(BaseModel):
     # last-used Resize dialog settings (width/height default to current
     # canvas size on first open)
     resize: ResizeSettings = Field(default_factory=ResizeSettings)
+    # last-used Adjust dialog settings (the dialog reads them on open and
+    # writes them back after a successful adjust, like upscale/resize)
+    adjust: AdjustSettings = Field(default_factory=AdjustSettings)
 
     # The generation mode and the selected preset are deliberately NOT
     # persisted: the UI always starts in "generate" mode (there is nothing
