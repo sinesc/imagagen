@@ -545,16 +545,51 @@ button.danger:hover { background: #a33; }
 #toolbar .slab.num input {
   width: 3.6em;
 }
-/* status + undo/redo: right-aligned at the end of the toolbar */
+/* status overlay: fixed to the bottom-right corner of the window (it used to
+   live in the toolbar, where it crowded the buttons). Right-aligned text on a
+   50% transparent black backdrop; app.js setStatus adds .fade 5 s after the
+   last message, and an empty line renders nothing at all. pointer-events off
+   so it never blocks canvas clicks or the thumbnail strip. */
 #status-line {
-  flex: 1;
-  min-width: 3em;
+  position: fixed;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 10;
+  max-width: 50vw;
+  padding: 0.3rem 0.6rem;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #ccc;
+  font-size: 0.8rem;
   text-align: right;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.6s ease;
 }
+#status-line.fade { opacity: 0; }
+#status-line:empty { display: none; }
 #status-line.error { color: #e06c6c; }
+/* Free-space absorber between the zoom readout and the undo/redo pair: it
+   keeps that pair at the right end of the toolbar AND (like the status line
+   did while it lived in the toolbar) soaks up width changes, so the toolbar
+   never re-wraps mid-action -- a re-wrap would resize the canvas holder after
+   the image was fitted and drift the screen <-> canvas mapping (canvasPoint
+   heals the backing store, but the centred canvas box itself moves). */
+#toolbar .tb-spacer {
+  flex: 1;
+  min-width: 3em;
+}
+/* The undo/redo labels swap between "Undo draw", "Undo mask" and
+   "Undo selection"; reserve the widest one so the swap never re-wraps the
+   toolbar row (same reason as #zoom-label's reserved width). */
+#btn-undo,
+#btn-redo {
+  min-width: 9.5em;
+  white-space: nowrap;
+}
 #canvas-holder {
   flex: 1;
   display: flex;

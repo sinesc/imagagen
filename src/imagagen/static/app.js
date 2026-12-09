@@ -67,6 +67,12 @@ const state = {
   disabledActivationTags: [],
 };
 
+// The status line is a fixed overlay in the bottom-right corner of the
+// window; it fades out this long after the most recent message (each new
+// message restarts the timer, so a running action stays visible).
+const STATUS_FADE_MS = 5000;
+let statusFadeTimer = null;
+
 function setStatus(text, isError = false) {
   const el = $("status-line");
   // Message style: status texts start with a capital letter and one that
@@ -77,6 +83,14 @@ function setStatus(text, isError = false) {
   const t = text ? String(text) : "";
   el.textContent = t ? t[0].toUpperCase() + t.slice(1) : "";
   el.classList.toggle("error", isError);
+  // Overlay visibility: show the message immediately, fade it away 5 s after
+  // the last one (an empty message hides the overlay right away).
+  if (statusFadeTimer) {
+    clearTimeout(statusFadeTimer);
+    statusFadeTimer = null;
+  }
+  el.classList.remove("fade");
+  if (t) statusFadeTimer = setTimeout(() => el.classList.add("fade"), STATUS_FADE_MS);
 }
 
 // POST-only API helper. Every call is a POST; body-less endpoints simply

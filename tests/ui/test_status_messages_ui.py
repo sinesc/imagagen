@@ -89,3 +89,52 @@ def test_inpaint_and_outpaint_phase_verbs(page, server):
     status = _wait_summary(page)
     assert "Outpainting @ 1024x1024" + ELLIPSIS in status
     assert not any(t in PHASES for t in page.evaluate("window.__label"))
+
+
+def _opacity(page):
+    return page.evaluate(
+        "getComputedStyle(document.getElementById('status-line')).opacity")
+
+
+def _display(page):
+    return page.evaluate(
+        "getComputedStyle(document.getElementById('status-line')).display")
+
+
+def test_status_overlay_sits_bottom_right_and_fades_out(page, server):
+    base, _ = server
+    _open(page, base)
+    # no message yet: the overlay renders nothing at all
+    assert _display(page) == "none"
+
+    page.evaluate("setStatus('overlay test message')")
+    assert page.text_content("#status-line") == "Overlay test message"
+    box = page.locator("#status-line").bounding_box()
+    viewport = page.evaluate("({w: innerWidth, h: innerHeight})")
+    # fixed overlay hugging the bottom-right corner of the window
+    assert viewport["w"] - (box["x"] + box["width"]) < 40
+    assert viewport["h"] - (box["y"] + box["height"]) < 40
+    style = page.evaluate("""() => {
+        const s = getComputedStyle(document.getElementById('status-line'));
+        return {position: s.position, align: s.textAlign, bg: s.backgroundColor,
+                color: s.color, events: s.pointerEvents};
+    }""")
+    assert style["position"] == "fixed"
+    assert style["align"] == "right"
+    assert style["bg"] == "rgba(0, 0, 0, 0.5)"
+    assert style["events"] == "none"
+
+    # fades out 5 s after the last message (0.6 s CSS transition)
+    assert _display(page) == "block"
+    assert _opacity(page) == "1"
+    assert wait_until(lambda: _opacity(page) == "0", timeout=8.0)
+
+    # a new message brings it back and restarts the timer
+    page.evaluate("setStatus('second message')")
+    assert wait_until(lambda: _opacity(page) == "1")
+    page.wait_for_timeout(1500)
+    assert _opacity(page) == "1"
+
+    # an empty message hides the overlay immediately
+    page.evaluate("setStatus('')")
+    assert _display(page) == "none"
