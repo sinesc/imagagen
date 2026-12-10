@@ -546,6 +546,23 @@ function openStyleManage() {
       const edit = el("button", { class: "mini icon", type: "button", title: s.temporary ? "copy to styles.csv" : "edit" }, "✎");
       const clone = el("button", { class: "mini icon", type: "button", title: "clone" }, "⧉");
       const del = el("button", { class: "mini icon", type: "button", title: s.temporary ? "drop (temporary styles are not in styles.csv)" : "delete" }, "✗");
+      // +/- manage the main form's style selection list (adding a style that
+      // is already listed, or removing one that is not, has no effect)
+      const sep = el("span", { class: "manage-sep" });
+      const addSel = el("button", { class: "mini icon", type: "button", title: "add to the style list (main form)" }, "+");
+      const rmSel = el("button", { class: "mini icon", type: "button", title: "remove from the style list (main form)" }, "\u2212");
+      addSel.onclick = () => {
+        if (getAllStyles().some(([n]) => n === s.name)) return;
+        $("styles").append(styleRow(s.name, onStylesChanged));
+        onStylesChanged();
+      };
+      rmSel.onclick = () => {
+        let removed = false;
+        $("styles").querySelectorAll(".style-row").forEach((r) => {
+          if (r.querySelector(".style-name").value === s.name) { r.remove(); removed = true; }
+        });
+        if (removed) onStylesChanged();
+      };
       // saving/cancelling returns to this management list
       edit.onclick = () => { closeDialog(); openStyleDialog(s, openStyleManage); };
       // clone: same fields, new (unique) name, source kept
@@ -565,7 +582,7 @@ function openStyleManage() {
         } catch (e) { setStatus(e.message, true); return; }
         render();
       };
-      list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, clone, del));
+      list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, clone, del, sep, addSel, rmSel));
     }
   };
   render();
@@ -677,7 +694,26 @@ function openLoraManage() {
       if (r) nameEl.append(el("span", { class: `combo-stars rating-${r}` }, starText(r)));
       const edit = el("button", { class: "mini icon", type: "button", title: "edit" }, "✎");
       edit.onclick = () => { closeDialog(); openLoraDialog(n, openLoraManage); };
-      list.append(el("div", { class: "preset-manage-row" }, nameEl, edit));
+      // +/- manage the main form's LoRA list (adding a LoRA that is already
+      // listed, or removing one that is not, has no effect)
+      const sep = el("span", { class: "manage-sep" });
+      const addSel = el("button", { class: "mini icon", type: "button", title: "add to the LoRA list (main form)" }, "+");
+      const rmSel = el("button", { class: "mini icon", type: "button", title: "remove from the LoRA list (main form)" }, "\u2212");
+      addSel.onclick = () => {
+        if (getLoras().some(([x]) => x === n)) return;
+        // selecting a LoRA defaults the weight to its preferred weight
+        const w = state.loraSettings[n]?.["preferred weight"] ?? 0.8;
+        $("loras").append(loraRow(n, w, mainLoraChange));
+        mainLoraChange();
+      };
+      rmSel.onclick = () => {
+        let removed = false;
+        $("loras").querySelectorAll(".lora-row").forEach((r) => {
+          if (r.querySelector(".lora-name").value === n) { r.remove(); removed = true; }
+        });
+        if (removed) mainLoraChange();
+      };
+      list.append(el("div", { class: "preset-manage-row" }, nameEl, edit, sep, addSel, rmSel));
     }
   };
   render();

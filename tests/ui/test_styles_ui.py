@@ -270,6 +270,36 @@ def test_style_clone_copies_the_style(page, server):
 # ---------------- generate + temporary styles ----------------
 
 
+def test_style_manage_add_remove_from_selection(page, server):
+    """The +/- buttons on a style configuration row add/remove the style in
+    the main form's selection list; adding a listed / removing an unlisted
+    style is a no-op."""
+    base, root = server
+    _open(page, base, root)
+    assert page.evaluate("getStyles()") == []
+    page.click("#style-manage")
+    wait_until(lambda: not page.evaluate("document.getElementById('dialog').hidden"))
+    # row buttons: ✎ edit, ⧉ clone, ✗ delete, then the +/- list buttons
+    btns = page.locator(
+        ".preset-manage-row:has(.preset-manage-name:text-is('Dunes')) button"
+    )
+    assert btns.count() == 5
+    assert btns.nth(3).get_attribute("title") == "add to the style list (main form)"
+    assert btns.nth(4).get_attribute("title") == "remove from the style list (main form)"
+    btns.nth(3).click()  # +
+    assert page.evaluate("getStyles()") == ["Dunes"]
+    assert page.locator("#styles .style-row .style-name").first.evaluate(
+        "e => e.value") == "Dunes"
+    btns.nth(3).click()  # + again: no effect
+    assert page.locator("#styles .style-row").count() == 1
+    assert page.evaluate("getStyles()") == ["Dunes"]
+    btns.nth(4).click()  # -
+    assert page.evaluate("getStyles()") == []
+    assert page.locator("#styles .style-row").count() == 0
+    btns.nth(4).click()  # - again: no effect
+    assert page.evaluate("getStyles()") == []
+
+
 def test_generate_sends_selected_styles(page, server):
     base, root = server
     _open(page, base, root)

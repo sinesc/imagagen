@@ -58,8 +58,8 @@ def test_lora_settings_ui(page, server):
     combo_pick(page, page.locator(".lora-row .lora-name"), "DMD")
     assert page.locator(".lora-weight").input_value() == "0.7"
 
-    # the manage dialog: one row per LoRA with an edit button only
-    # (no delete, no "+ New LoRA")
+    # the manage dialog: one row per LoRA with an edit button and the
+    # +/- list-selection buttons (no delete, no "+ New LoRA")
     page.click("#lora-manage")
     page.wait_for_function(
         "document.getElementById('dialog-title').textContent === 'LoRA configuration'"
@@ -69,13 +69,13 @@ def test_lora_settings_ui(page, server):
     )
     assert row.count() == 1
     assert "DMD" in row.locator(".preset-manage-name").text_content()
-    assert row.locator("button").count() == 1
-    assert row.locator("button").get_attribute("title") == "edit"
+    assert row.locator("button").count() == 3
+    assert row.locator("button").first.get_attribute("title") == "edit"
 
     # a LoRA without a settings .json defaults its preferred weight to 0.8
     page.locator(
         "#dialog-body .preset-manage-row:has-text('NOCFG') button"
-    ).click()
+    ).first.click()
     page.wait_for_function(
         "document.getElementById('dialog-title').textContent === 'Edit LoRA'"
     )
@@ -91,7 +91,7 @@ def test_lora_settings_ui(page, server):
     )
 
     # the edit dialog: prefilled fields, readonly name, no delete anywhere
-    row.locator("button").click()
+    row.locator("button").first.click()
     page.wait_for_function(
         "document.getElementById('dialog-title').textContent === 'Edit LoRA'"
     )
@@ -139,6 +139,34 @@ def test_lora_settings_ui(page, server):
     page.click("#lora-add")
     combo_pick(page, page.locator(".lora-row .lora-name"), "DMD")
     assert page.locator(".lora-weight").input_value() == "0.35"
+
+
+def test_lora_manage_add_remove_from_selection(page, server):
+    """The +/- buttons on a LoRA configuration row add/remove the LoRA in
+    the main form's list; adding a listed / removing an unlisted LoRA is a
+    no-op."""
+    base, root = server
+    _seed_lora(root, "DMD", weight=0.7)
+    page.goto(base)
+    page.wait_for_function("state.loras.includes('DMD')")
+    assert page.evaluate("getLoras()") == []
+    page.click("#lora-manage")
+    page.wait_for_function(
+        "document.getElementById('dialog-title').textContent === 'LoRA configuration'"
+    )
+    btns = page.locator(
+        "#dialog-body .preset-manage-row:has-text('DMD') button"
+    )
+    assert btns.count() == 3
+    btns.nth(1).click()  # +
+    # the row is in the main list, with the preferred weight as default
+    assert page.evaluate("getLoras()") == [["DMD", 0.7, True]]
+    btns.nth(1).click()  # + again: no effect
+    assert page.locator("#loras .lora-row").count() == 1
+    btns.nth(2).click()  # -
+    assert page.evaluate("getLoras()") == []
+    btns.nth(2).click()  # - again: no effect
+    assert page.evaluate("getLoras()") == []
 
 
 def test_lora_manage_list_matches_dropdown_order(page, server):

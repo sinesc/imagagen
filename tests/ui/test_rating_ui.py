@@ -80,7 +80,8 @@ def test_lora_rating_stars_in_the_dropdown(page, server):
     page.wait_for_function(
         "document.getElementById('dialog-title').textContent === 'LoRA configuration'"
     )
-    page.locator("#dialog-body .preset-manage-row:has-text('DMD') button").click()
+    page.locator(
+        "#dialog-body .preset-manage-row:has-text('DMD') button").first.click()
     page.wait_for_function(
         "document.getElementById('dialog-title').textContent === 'Edit LoRA'"
     )

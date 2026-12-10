@@ -1000,6 +1000,12 @@ button.danger:hover { background: #a33; }
   padding: 0.2rem 0;
 }
 .preset-manage-name { flex: 1; font-size: 0.85rem; }
+/* divider between the edit buttons and the +/- list-selection buttons
+   (style / LoRA configuration rows): wider gap than the row's default */
+.manage-sep {
+  flex: none; width: 1px; align-self: stretch;
+  margin: 0 0.35rem; background: #444;
+}
 /* group header above a management list's group (styles / presets): the same
    look as a combobox section header, separated from the rows above it */
 .preset-manage-group {
